@@ -1,6 +1,6 @@
 # Handoff: Verse Cards (lyric cards → lyric video)
 
-_Last updated: 2026-12-01, mid-session. Update the status table whenever a step lands._
+_Last updated: 2026-12-01, handed over to Codex. Update the status table whenever a step lands._
 
 ## Goal
 
@@ -113,18 +113,26 @@ Spec consequences:
   - Unit: timeline, LRC, spacing, selection insert, band layout.
   - Instrumented: render a 3-card silent MP4 and check its size and duration with `MediaExtractor`; render with a generated WAV and check the output has an audio track.
 
-## Status
+## Status (branch `feature/lyric-video`)
+
+> **The branch does not compile yet.** `VideoExportManager.kt` and `AppContainer.kt` reference four engine classes that don't exist: `H264VideoEncoder`, `VideoEncodingException`, `AudioMuxer`, `VideoSaver`, plus `data/AudioStore`. Their exact APIs are in `CODEX_PROMPT.md`, task 1. `main` (v1.0.0) is untouched and builds.
 
 | Step | Status |
 |---|---|
-| v1.0.0 cards app, tests, release | ✅ done |
-| Investigate the Genius generator (screen recording) | ✅ done (above) |
-| Look at the user's TikTok videos to match the output format | ✅ done (above) |
-| Band template | ⬜ not started |
-| Card from selection | ⬜ not started |
-| Video engine | ⬜ not started |
-| Video tab (audio, tap-sync, timeline, preview) | ⬜ not started |
-| Tests, dogfood, review, docs, v1.1.0 release | ⬜ not started |
+| v1.0.0 cards app, tests, release | ✅ done (`main`) |
+| Investigate the Genius generator (screen recording) | ✅ done |
+| Study the user's TikTok format | ✅ done |
+| Model: band, watermark, `VideoSettings`, `Project.video` | ✅ written, not compiled |
+| Band template: layout and renderer (band, tag, watermark, bg/fg split) | ✅ written, not compiled or tested |
+| Card from selection: ViewModel and `SelectionPlacement` | ✅ written; **UI button not added** |
+| Video: `VideoTimeline`, `LrcParser`, `VideoFrameSource`, `VideoFrameComposer`, `VideoExportManager`, ViewModel actions, DI, FileProvider path | ✅ written, not compiled |
+| Video engine: `H264VideoEncoder`, `AudioMuxer`, `VideoSaver`, `AudioStore` | ⬜ **not started** (the implementer was stopped before writing any file) |
+| UI: Design (band preset, tag, watermark, template switch), Song (selection button), Video tab, Tap-sync screen, Preview screen, nav routes | ⬜ not started |
+| Clearing timings on regenerate; cleanup of unused audio | ⬜ not started |
+| Unit tests for timeline, LRC, selection, band; instrumented engine tests | ⬜ not started |
+| Emulator verification, docs, version 1.1.0, release | ⬜ not started |
+
+**Next agent:** follow `CODEX_PROMPT.md`.
 
 ## Gotchas learned
 

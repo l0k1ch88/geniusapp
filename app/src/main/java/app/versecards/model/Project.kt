@@ -60,6 +60,14 @@ enum class FontWeightOption(val weight: Int) { REGULAR(400), BOLD(700), BLACK(90
 enum class LabelPosition { TOP, BOTTOM }
 
 /**
+ * CLASSIC: lyrics anywhere in the text area with an optional small song label.
+ * BAND: lyrics anchored above a solid band along the bottom edge that carries the artist and title
+ * in capitals and an optional user tag (the familiar lyric-card look; no third-party branding).
+ */
+@Serializable
+enum class CardTemplate { CLASSIC, BAND }
+
+/**
  * Visual style of a card. Sizes are in pixels on a canvas whose short side is 1080 px;
  * margins are fractions of the canvas width (left/right) or height (top/bottom).
  * Colours are ARGB stored as Long to keep JSON unsigned and readable.
@@ -86,11 +94,33 @@ data class CardStyle(
     val showLabel: Boolean = true,
     val labelPosition: LabelPosition = LabelPosition.BOTTOM,
     val labelColor: Long = 0xFFFFFFFF,
+    val template: CardTemplate = CardTemplate.CLASSIC,
+    val bandColor: Long = 0xFF000000,
+    val bandTextColor: Long = 0xFFFFFFFF,
 ) {
     companion object {
         const val MIN_FONT_SIZE = 24f
         const val MAX_FONT_SIZE = 160f
         const val MAX_MARGIN = 0.4f
+
+        /** Square lyric card with a bottom band: regular-weight dark text on white bars, bottom-left. */
+        val BAND_PRESET = CardStyle(
+            fontSizePx = 50f,
+            lineSpacing = 1.4f,
+            fontWeight = FontWeightOption.REGULAR,
+            textColor = 0xFF111111,
+            textAlignment = TextAlignment.START,
+            verticalPlacement = VerticalPlacement.BOTTOM,
+            marginLeft = 0.06f,
+            marginRight = 0.06f,
+            marginTop = 0.08f,
+            marginBottom = 0.0f,
+            textEffect = TextEffect.HIGHLIGHT,
+            effectColor = 0xFFFFFFFF,
+            backgroundDim = 0.1f,
+            showLabel = false,
+            template = CardTemplate.BAND,
+        )
     }
 }
 
@@ -150,6 +180,46 @@ data class GuideSettings(
 }
 
 @Serializable
+enum class VideoLayout {
+    /** The card fills the whole frame (canvas = video size). */
+    FULL_FRAME,
+    /** A square 1:1 card centred in a vertical 9:16 frame on black, as on TikTok/Reels. */
+    SQUARE_IN_VERTICAL,
+}
+
+@Serializable
+enum class VideoTransition { CUT, CROSSFADE }
+
+/**
+ * Lyric-video settings. Times are positions in the song (ms). [cardTimings] maps card ids to the
+ * moment that card appears; cards without a timing are spaced automatically (see VideoTimeline).
+ */
+@Serializable
+data class VideoSettings(
+    /** Audio copied into app storage (files/audio); null = silent video. */
+    val audioFileName: String? = null,
+    val audioDisplayName: String? = null,
+    val audioDurationMs: Long = 0L,
+    /** Excerpt of the song used for the video. */
+    val startMs: Long = 0L,
+    val endMs: Long? = null,
+    val cardTimings: Map<String, Long> = emptyMap(),
+    val layout: VideoLayout = VideoLayout.SQUARE_IN_VERTICAL,
+    val transition: VideoTransition = VideoTransition.CUT,
+    val transitionMs: Int = 250,
+    /** Slow zoom on the background image during each card. */
+    val slowZoom: Boolean = false,
+    val fps: Int = 30,
+    /** Seconds per card when no timings exist and no audio is set. */
+    val defaultCardMs: Long = 3500L,
+) {
+    companion object {
+        const val VIDEO_WIDTH = 1080
+        const val VIDEO_HEIGHT = 1920
+    }
+}
+
+@Serializable
 data class Card(
     val id: String,
     val lines: List<String>,
@@ -176,12 +246,30 @@ data class Project(
     val globalStyle: CardStyle = CardStyle(),
     val background: Background = Background.DEFAULT,
     val guides: GuideSettings = GuideSettings(),
+    /** Optional user text on the right of the band (e.g. a channel handle). */
+    val bandTag: String = "",
+    /** Optional small watermark drawn at the centre of the image area (e.g. "loki"). */
+    val watermark: String = "",
+    val video: VideoSettings = VideoSettings(),
     val createdAt: Long = 0L,
     val updatedAt: Long = 0L,
 ) {
     fun styleFor(card: Card): CardStyle = card.styleOverride ?: globalStyle
 
     /** Text for the optional small song/artist label; null when both are blank. */
+    /** Band metadata line: ARTIST, "TITLE" in the device locale's capitals. */
+    val bandText: String
+        get() {
+            val t = title.trim()
+            val a = artist.trim()
+            return when {
+                t.isEmpty() && a.isEmpty() -> ""
+                t.isEmpty() -> a.uppercase()
+                a.isEmpty() -> "\"${t.uppercase()}\""
+                else -> "${a.uppercase()}, \"${t.uppercase()}\""
+            }
+        }
+
     val labelText: String?
         get() {
             val t = title.trim()

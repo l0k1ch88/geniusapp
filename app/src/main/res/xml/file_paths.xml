@@ -2,4 +2,5 @@
 <paths>
     <!-- Only rendered share batches are exposed; projects and background images are not. -->
     <cache-path name="share" path="share/" />
+    <cache-path name="video" path="video/" />
 </paths>

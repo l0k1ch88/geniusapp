@@ -35,17 +35,24 @@ class CardRenderer(private val backgroundPainter: BackgroundPainter = Background
      *   (the image's fallback colour is drawn instead).
      */
     fun draw(canvas: Canvas, project: Project, card: Card, backgroundBitmap: Bitmap?) {
-        val style = project.styleFor(card)
-        val layout = layoutFor(project, card)
-        val w = layout.canvasWidth
-        val h = layout.canvasHeight
+        drawBackground(canvas, project, project.styleFor(card), backgroundBitmap)
+        drawForeground(canvas, project, card)
+    }
 
+    /**
+     * Background image/colour/gradient plus darkening. [extraZoom] (>= 1) enlarges an image
+     * background around its current framing; the video's slow zoom uses it.
+     */
+    fun drawBackground(canvas: Canvas, project: Project, style: CardStyle, backgroundBitmap: Bitmap?, extraZoom: Float = 1f) {
+        val w = project.aspectRatio.widthPx
+        val h = project.aspectRatio.heightPx
         when (val bg = project.background) {
             is Background.Solid -> backgroundPainter.drawSolid(canvas, w, h, bg.color)
             is Background.Gradient -> backgroundPainter.drawGradient(canvas, w, h, bg)
             is Background.Image ->
                 if (backgroundBitmap != null && !backgroundBitmap.isRecycled) {
-                    backgroundPainter.drawImage(canvas, w, h, backgroundBitmap, bg, style.backgroundBlur)
+                    val zoomed = if (extraZoom != 1f) bg.copy(zoom = (bg.zoom * extraZoom).coerceAtMost(BackgroundPainter.MAX_ZOOM)) else bg
+                    backgroundPainter.drawImage(canvas, w, h, backgroundBitmap, zoomed, style.backgroundBlur)
                 } else {
                     backgroundPainter.drawSolid(canvas, w, h, bg.fallbackColor)
                 }
@@ -54,9 +61,76 @@ class CardRenderer(private val backgroundPainter: BackgroundPainter = Background
             fillPaint.color = (((style.backgroundDim.coerceIn(0f, 1f) * 255).toInt()) shl 24)
             canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), fillPaint)
         }
+    }
 
+    /** Everything drawn over the background: watermark, lyrics, label and band. Transparent elsewhere. */
+    fun drawForeground(canvas: Canvas, project: Project, card: Card) {
+        val style = project.styleFor(card)
+        val layout = layoutFor(project, card)
+        drawWatermark(canvas, project.watermark, style, layout)
         drawText(canvas, card.text, style, layout)
         if (layout.labelBox != null) drawLabel(canvas, project, style, layout)
+        if (layout.bandBox != null) drawBand(canvas, project, style, layout)
+    }
+
+    /** Small centred text in the image area (e.g. the creator's handle). */
+    private fun drawWatermark(canvas: Canvas, watermark: String, style: CardStyle, layout: CardLayout) {
+        val text = watermark.trim()
+        if (text.isEmpty()) return
+        val paint = TextPaint(TextPaint.ANTI_ALIAS_FLAG).apply {
+            textSize = 34f * layout.scale
+            color = 0xB3FFFFFF.toInt()
+            typeface = AndroidTextEngine.typeface(style.fontFamily, 500)
+            textAlign = Paint.Align.CENTER
+            setShadowLayer(6f * layout.scale, 0f, 0f, 0x66000000)
+        }
+        val imageBottom = layout.bandBox?.top ?: layout.canvasHeight.toFloat()
+        val shown = TextUtils.ellipsize(text, paint, layout.canvasWidth * 0.8f, TextUtils.TruncateAt.END).toString()
+        val baseline = imageBottom / 2f - (paint.ascent() + paint.descent()) / 2f
+        canvas.drawText(shown, layout.canvasWidth / 2f, baseline, paint)
+    }
+
+    /** Solid band with a thin rule, ARTIST, "TITLE" in capitals (up to two lines) and the optional tag. */
+    private fun drawBand(canvas: Canvas, project: Project, style: CardStyle, layout: CardLayout) {
+        val band = layout.bandBox ?: return
+        fillPaint.color = style.bandColor.toInt()
+        canvas.drawRect(band.left, band.top, band.right, band.bottom, fillPaint)
+        fillPaint.color = style.bandTextColor.toInt()
+        canvas.drawRect(band.left, band.top, band.right, band.top + 2f * layout.scale, fillPaint)
+
+        val inset = layout.canvasWidth * style.marginLeft.coerceIn(0.03f, CardStyle.MAX_MARGIN)
+        val rightInset = layout.canvasWidth * style.marginRight.coerceIn(0.03f, CardStyle.MAX_MARGIN)
+        val tag = project.bandTag.trim()
+        val tagPaint = TextPaint(TextPaint.ANTI_ALIAS_FLAG).apply {
+            textSize = layout.bandFontPx * 1.05f
+            color = style.bandTextColor.toInt()
+            typeface = AndroidTextEngine.typeface(style.fontFamily, 600)
+        }
+        val tagShown = if (tag.isEmpty()) "" else TextUtils.ellipsize(tag, tagPaint, band.width * 0.35f, TextUtils.TruncateAt.END).toString()
+        val tagWidth = if (tagShown.isEmpty()) 0f else tagPaint.measureText(tagShown)
+        val centerY = (band.top + band.bottom) / 2f
+        if (tagShown.isNotEmpty()) {
+            canvas.drawText(tagShown, band.right - rightInset - tagWidth, centerY - (tagPaint.ascent() + tagPaint.descent()) / 2f, tagPaint)
+        }
+
+        val meta = project.bandText
+        if (meta.isEmpty()) return
+        val metaPaint = TextPaint(TextPaint.ANTI_ALIAS_FLAG).apply {
+            textSize = layout.bandFontPx
+            color = style.bandTextColor.toInt()
+            typeface = AndroidTextEngine.typeface(style.fontFamily, 500)
+        }
+        val metaWidth = (band.width - inset - rightInset - tagWidth - (if (tagWidth > 0) layout.bandFontPx * 1.5f else 0f)).toInt().coerceAtLeast(1)
+        val metaLayout = android.text.StaticLayout.Builder.obtain(meta, 0, meta.length, metaPaint, metaWidth)
+            .setMaxLines(2)
+            .setEllipsize(TextUtils.TruncateAt.END)
+            .setLineSpacing(0f, 1.1f)
+            .setIncludePad(false)
+            .build()
+        canvas.save()
+        canvas.translate(band.left + inset, centerY - metaLayout.height / 2f)
+        metaLayout.draw(canvas)
+        canvas.restore()
     }
 
     private fun drawText(canvas: Canvas, text: String, style: CardStyle, layout: CardLayout) {
