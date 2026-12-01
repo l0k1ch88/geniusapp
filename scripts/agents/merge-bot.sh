@@ -104,16 +104,20 @@ $(tail -n 60 "$glog")" >/dev/null
 # Once its review of the commit the bot pushed has settled, findings at GRAPHIFY_SEVERITIES go back to the agent
 # as a rework note, once per commit. Returns 0 if the task was sent to rework.
 graphify_gate() {
-  local id=$1 num=$2 sha seen run status concl done_at findings
+  local id=$1 num=$2 sha seen run status concl age findings
   sha=$(board get "$id" --field pushed_sha); seen=$(board get "$id" --field graphify_seen)
   [[ -z $sha || $sha == "$seen" ]] && return 1
+  # age = seconds since the check completed, computed by gh's built-in jq (no GNU `date -d`, so it works on
+  # macOS too); -1 when the completion time is missing or unparseable, which counts as "not settled yet".
   run=$(gh api "repos/{owner}/{repo}/commits/$sha/check-runs" \
-        -q '[.check_runs[] | select(.name=="Graphify")] | first | select(. != null) | [.status, (.conclusion // ""), (.completed_at // "")] | @tsv' 2>/dev/null)
+        -q '[.check_runs[] | select(.name=="Graphify")] | first | select(. != null)
+            | [.status, (.conclusion // ""), ((try (now - (.completed_at | fromdateiso8601)) catch -1) | floor)] | @tsv' 2>/dev/null)
   [[ -z $run ]] && return 1                                   # no Graphify run (yet, or monthly quota used up)
-  IFS=$'\t' read -r status concl done_at <<< "$run"
+  IFS=$'\t' read -r status concl age <<< "$run"
   [[ $status != completed ]] && return 1
   # Inline comments post shortly after the check completes; give them GRAPHIFY_SETTLE seconds.
-  (( $(date +%s) - $(date -d "$done_at" +%s 2>/dev/null || echo 0) < GRAPHIFY_SETTLE )) && return 1
+  [[ $age =~ ^[0-9]+$ ]] || return 1
+  (( age < GRAPHIFY_SETTLE )) && return 1
   findings=$(gh api "repos/{owner}/{repo}/pulls/$num/comments" --paginate -q "
     .[] | select(.user.login==\"graphify-labs[bot]\" and .commit_id==\"$sha\")
         | ((.body | try capture(\"alt=\\\"(?<s>P[0-9])\\\"\").s catch \"?\")) as \$sev
