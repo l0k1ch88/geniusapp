@@ -226,11 +226,19 @@ def cmd_heartbeat(a):
         save(db)
 
 
+PROTECTED_FIELDS = {"id", "status", "claimed_by", "lease_until", "attempts", "owns", "deps", "type", "agent"}
+
+
 def cmd_set(a):
     if a.status not in STATUSES:
         die(f"unknown status {a.status}; one of {sorted(STATUSES)}")
     if a.agent and a.status not in AGENT_MAY_SET:
         die(f"an agent may only set {sorted(AGENT_MAY_SET)}")
+    if a.agent and a.field:
+        die("an agent may not set fields; only the bot or a human can")
+    for kv in a.field:  # status and ownership change only through the checked paths above, never via --field
+        if kv.partition("=")[0] in PROTECTED_FIELDS:
+            die(f"--field cannot set {kv.partition('=')[0]}; use the status argument or edit the task by hand")
     with Lock():
         db = load()
         t = find(db, a.id)

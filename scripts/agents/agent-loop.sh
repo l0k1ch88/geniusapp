@@ -69,7 +69,7 @@ run_code() {
   (( attempts > 0 )) && extra="This is attempt $((attempts + 1)). The latest notes in .agent/TASK.json say why the previous attempt was sent back; fix that first."
   prompt="You are $AGENT, an autonomous coding agent working task $id in this git worktree (branch $br).
 1. Read .agent/TASK.json (task, owned paths, acceptance command, notes) and the spec file it names.
-2. Follow AGENTS.md, especially section 5 'Agent task protocol'.
+2. Follow AGENTS.md, especially section 3 (Graphify first) and section 6 'Agent task protocol'.
 3. Change only files matching the globs in .agent/owns.txt. Do not commit, push, switch branches or touch the board.
 4. Done means: 'bash scripts/gate.sh --fast --owns .agent/owns.txt' exits 0 AND the task's accept command passes.
 5. Finish by writing .agent/RESULT.md. First line exactly 'STATUS: done' or 'STATUS: blocked'. Then: what changed, tests added, commands run with results, open questions for the human reviewer.
@@ -96,6 +96,11 @@ $extra"
     return
   fi
   gate --fast --branch "$br" --owns .agent/owns.txt > ".agent/$id.gate.log" 2>&1; grc=$?
+  local accept; accept=$(board get "$id" --field accept)
+  if (( grc == 0 )) && [[ -n $accept ]]; then   # the agent's "it passes" is a claim: run the task's own check
+    { echo; echo "== accept: $accept"; } >> ".agent/$id.gate.log"
+    ( source "$BIN/env.sh" 2>/dev/null; bash -c "$accept" ) >> ".agent/$id.gate.log" 2>&1 || grc=1
+  fi
   case $grc in
     0) board set "$id" ready --agent "$AGENT" --note "$summary" >/dev/null; log "$id ready for the bot" ;;
     2) board set "$id" needs_human --agent "$AGENT" --note "runner: $(grep -m3 POLICY ".agent/$id.gate.log")" >/dev/null ;;
@@ -134,7 +139,10 @@ while (( n < MAX_TASKS )); do
   (( rc == 0 )) || { log "claim failed (rc=$rc)"; exit 1; }
   board get "$id" > .agent/TASK.json; rm -f .agent/RESULT.md
   log "claimed $id: $(board get "$id" --field title)"
-  ( while sleep 600; do board heartbeat "$id" --agent "$AGENT" >/dev/null 2>&1 || exit 0; done ) & hb=$!
+  # Heartbeat every 10 min; checks every 30 s that this loop is still alive, so it never outlives a killed loop.
+  ( loop=$$ k=0; while kill -0 "$loop" 2>/dev/null; do sleep 30; k=$((k + 1))
+      (( k % 20 == 0 )) && { board heartbeat "$id" --agent "$AGENT" >/dev/null 2>&1 || exit 0; }; done ) & hb=$!
+  trap 'kill "$hb" 2>/dev/null' EXIT
   if [[ $(board get "$id" --field type) == review ]]; then run_review "$id"; else run_code "$id"; fi
   kill "$hb" 2>/dev/null; wait "$hb" 2>/dev/null
   git switch -q --detach 2>/dev/null   # free the branch for the bot and for whoever reworks it
