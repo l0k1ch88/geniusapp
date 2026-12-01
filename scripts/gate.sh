@@ -24,7 +24,9 @@ while (($#)); do
 done
 
 # ---- project knobs: edit these on main (agents cannot) -------------------------------------
-[[ -f scripts/agents/env.sh ]] && source scripts/agents/env.sh   # local JAVA_HOME/ANDROID_HOME/ANDROID_SERIAL; no-op in CI
+# Local JAVA_HOME/ANDROID_HOME/ANDROID_SERIAL. Read from origin/main, never from the branch under test, so a branch
+# cannot run its own shell code here (the gate itself is also always main's copy). No-op in CI: the paths don't exist.
+_env=$(git show origin/main:scripts/agents/env.sh 2>/dev/null) && eval "$_env"
 VARIANT=${VARIANT:-Debug}
 EXTRA_TASKS=${EXTRA_TASKS:-}                     # extra Gradle tasks, e.g. detekt once it is added
 MAX_LINES=${MAX_LINES:-800}                      # bigger agent diffs must be split

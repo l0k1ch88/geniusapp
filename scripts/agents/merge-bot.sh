@@ -17,6 +17,9 @@ HERE=$(cd "$(dirname "$0")" && pwd); source "$HERE/common.sh"; WHO=bot
 INTERVAL=${INTERVAL:-60}
 MAX_CONSEC_FAILS=${MAX_CONSEC_FAILS:-5}
 AI_REVIEW=${AI_REVIEW:-1}           # queue a cross-model review task for each new PR
+GRAPHIFY_REWORK=${GRAPHIFY_REWORK:-1}          # send Graphify's PR-review findings back to the agent
+GRAPHIFY_SEVERITIES=${GRAPHIFY_SEVERITIES:-P0|P1|P2}
+GRAPHIFY_SETTLE=${GRAPHIFY_SETTLE:-180}        # seconds to wait after the check completes for inline comments
 BASE_BRANCH=main
 LOGS=$BOARD_DIR/logs; mkdir -p "$LOGS"
 last_green=""; consec=0
@@ -97,6 +100,34 @@ $(tail -n 60 "$glog")" >/dev/null
   open_or_update_pr "$id" "$br" "$agent" "$glog"
 }
 
+# Graphify reviews every PR push (check run "Graphify" + inline comments from graphify-labs[bot]).
+# Once its review of the commit the bot pushed has settled, findings at GRAPHIFY_SEVERITIES go back to the agent
+# as a rework note, once per commit. Returns 0 if the task was sent to rework.
+graphify_gate() {
+  local id=$1 num=$2 sha seen run status concl done_at findings
+  sha=$(board get "$id" --field pushed_sha); seen=$(board get "$id" --field graphify_seen)
+  [[ -z $sha || $sha == "$seen" ]] && return 1
+  run=$(gh api "repos/{owner}/{repo}/commits/$sha/check-runs" \
+        -q '[.check_runs[] | select(.name=="Graphify")] | first | select(. != null) | [.status, (.conclusion // ""), (.completed_at // "")] | @tsv' 2>/dev/null)
+  [[ -z $run ]] && return 1                                   # no Graphify run (yet, or monthly quota used up)
+  IFS=$'\t' read -r status concl done_at <<< "$run"
+  [[ $status != completed ]] && return 1
+  # Inline comments post shortly after the check completes; give them GRAPHIFY_SETTLE seconds.
+  (( $(date +%s) - $(date -d "$done_at" +%s 2>/dev/null || echo 0) < GRAPHIFY_SETTLE )) && return 1
+  findings=$(gh api "repos/{owner}/{repo}/pulls/$num/comments" --paginate -q "
+    .[] | select(.user.login==\"graphify-labs[bot]\" and .commit_id==\"$sha\")
+        | ((.body | try capture(\"alt=\\\"(?<s>P[0-9])\\\"\").s catch \"?\")) as \$sev
+        | select(\$sev | test(\"^($GRAPHIFY_SEVERITIES)\$\"))
+        | \"[\(\$sev)] \(.path):\(.line // .original_line // \"?\") \(.body | gsub(\"<[^>]+>\"; \"\") | gsub(\"&nbsp;\"; \" \") | .[0:900])\"" 2>/dev/null)
+  if [[ -z $findings && $concl != failure ]]; then
+    board set "$id" pr_open --by bot --field "graphify_seen=$sha" >/dev/null; return 1
+  fi
+  board set "$id" rework --by bot --field "graphify_seen=$sha" --note "Graphify review of PR #$num (${sha:0:7}, check: $concl) found issues to fix:
+${findings:-check concluded '$concl'; see the Graphify review on the PR}" >/dev/null
+  log "$id -> rework (Graphify: $(grep -c '^\[P' <<< "$findings") findings)"
+  return 0
+}
+
 sync_prs() {
   local id num row state decision merge latest seen fb
   for id in $(board list --status pr_open --ids); do
@@ -119,6 +150,7 @@ sync_prs() {
 $fb" >/dev/null
       log "$id -> rework (review)"; continue
     fi
+    if [[ $GRAPHIFY_REWORK == 1 ]] && graphify_gate "$id" "$num"; then continue; fi
     if [[ $merge == BEHIND || $merge == DIRTY ]]; then   # main moved: re-rebase and re-gate next tick
       board set "$id" ready --by bot --note "bot: PR is $merge relative to $BASE_BRANCH; re-gating" >/dev/null
     fi

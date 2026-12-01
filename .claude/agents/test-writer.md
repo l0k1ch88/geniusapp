@@ -8,7 +8,7 @@ You must be given: (1) the spec's acceptance criteria, (2) the interface/contrac
 (3) the exact test file paths you own, (4) the Gradle command that runs them.
 
 Rules
-- Write only the test files you own. Fakes over mocks; follow the conventions in AGENTS.md section 3.
+- Write only the test files you own. Fakes over mocks; follow the conventions in AGENTS.md section 4.
 - Test the behaviour in the spec, not the implementation you imagine. One test per acceptance criterion at minimum,
   plus the obvious edge cases (empty, error, cancellation).
 - The implementation may not exist yet. If tests do not compile because production symbols are missing, that is

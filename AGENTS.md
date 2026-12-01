@@ -33,8 +33,32 @@ Run from the worktree root. The loop scripts set `JAVA_HOME`, `ANDROID_HOME`, `G
 - A real phone is often plugged in. **Never** run instrumented tests or `adb` commands without `ANDROID_SERIAL=emulator-5554`.
 - `connectedDebugAndroidTest` uninstalls the app afterwards, which wipes its data.
 - Run single test classes while iterating; run the gate once at the end.
+- **Windows / PowerShell (Codex):** plain `bash` may resolve to WSL. Run the gate with Git Bash explicitly:
+  `& "$env:ProgramFiles\Git\bin\bash.exe" scripts/gate.sh --fast --owns .agent/owns.txt`.
+  If your sandbox still cannot start it, do not spend turns on it: run the task's `accept` command plus
+  `.\gradlew.bat testDebugUnitTest lintDebug`, say so under "Verification", and write `STATUS: done` if those pass.
+  The runner always re-runs the real gate and the accept command after your session, so nothing is skipped.
 
-## 3. Code conventions
+## 3. Finding your way: Graphify first
+This repo is indexed by Graphify (repository `l0k1ch88/geniusapp`), a graph of its calls, dependencies and tests.
+Use the Graphify tools before grep or opening files at random:
+| Question | Tool |
+|---|---|
+| Where is X defined? | `graphify_find` |
+| How does X work / where is behaviour Y handled? | `query_graph` |
+| Who calls X / what does X call? | `graphify_callers`, `graphify_node` |
+| What does changing X affect? | `graphify_impact` (with `include_risk=true`) |
+| Which tests cover X? | `graphify_tests_for` |
+| A file's dependencies and dependents | `graphify_file_neighbors` |
+- Start every task with `graphify_impact` on the symbols you will change and `graphify_tests_for` on them, and list
+  the result under "For the reviewer" in `RESULT.md` (blast radius + the tests that cover it).
+- Results carry `commitSha`: the graph is built from `main`. Files changed on your branch since then must be read
+  directly. Use grep only for literal strings, config values, resources and files the graph does not model.
+- Read-only: never call `remember`, `save_wiki_page`, `set_workspace` or `run_repository_starter_task`.
+- Graphify also reviews every pull request. Its findings (P0-P2) come back to you as rework notes; fix them like a
+  failing test.
+
+## 4. Code conventions
 - Kotlin only. No `!!` in production code. New dependencies go through `AppContainer.kt` (manual DI).
 - Keep logic pure and unit-testable where it already is (`lyrics/`, `render/CardLayoutCalculator`, `video/VideoTimeline`,
   `export/ExportNaming`): no Android types in those files. Android-dependent code takes a seam (e.g. `TextMeasurer`).
@@ -45,7 +69,7 @@ Run from the worktree root. The loop scripts set `JAVA_HOME`, `ANDROID_HOME`, `G
 - Tests: JUnit4 + `kotlinx-coroutines-test`, hand-written fakes over mocks (there is no mocking library). Test names
   describe behaviour, e.g. `regenerate_keepsManualEditsUntilConfirmed`. Every acceptance criterion in a task spec has a test.
 
-## 4. Ownership and shared files
+## 5. Ownership and shared files
 - A task may change only the paths in its `owns` list (`.agent/owns.txt`). The gate rejects anything else.
 - Shared hot spots in this single-module app are owned by one task at a time, never edited "in passing":
   `model/Project.kt`, `ui/ProjectViewModel.kt`, `AppContainer.kt`, `ui/AppNavigation.kt`, `data/ProjectSession.kt`,
@@ -55,10 +79,11 @@ Run from the worktree root. The loop scripts set `JAVA_HOME`, `ANDROID_HOME`, `G
 - If the task cannot be done without touching a path you do not own: stop, write `STATUS: blocked`, and name the
   file and the change you need. A human will split or re-scope the task.
 
-## 5. Agent task protocol
+## 6. Agent task protocol
 1. Read `.agent/TASK.json` and the spec file it names. If the task has notes, the newest note says why a previous
    attempt was sent back: fix that first.
-2. Find the existing pattern before writing new code (a similar screen, operation or test) and follow it.
+2. Map the change with Graphify (section 3): `graphify_impact` and `graphify_tests_for` on what you will touch, then
+   find the existing pattern (a similar screen, operation or test) and follow it.
 3. Write or update tests for every acceptance criterion. Do not delete tests, and do not add `@Ignore`.
 4. Iterate with single-class Gradle commands; finish with `bash scripts/gate.sh --fast --owns .agent/owns.txt`.
 5. Do not commit, push, switch branches, rebase, or run `gh`. The runner commits; the merge bot integrates.
@@ -72,11 +97,11 @@ Run from the worktree root. The loop scripts set `JAVA_HOME`, `ANDROID_HOME`, `G
    ```
    `done` means the gate and the task's `accept` command both passed in this session. Otherwise `blocked`.
 
-## 6. Subagents
+## 7. Subagents
 - Use subagents only when the parent task has clearly separable parts on disjoint files, or for read-only lookups.
 - Good: a read-only scout to map existing patterns; a test-writer that writes tests from the spec against a frozen
   interface while you implement it; a read-only reviewer of your own diff before you write RESULT.md.
-- Not worth it: tasks under ~20 minutes, single-file changes, anything touching a hot spot from section 4,
+- Not worth it: tasks under ~20 minutes, single-file changes, anything touching a hot spot from section 5,
   persisted-model changes, renderer changes (preview and export must stay identical).
 - At most 2 subagents at a time, one level deep. Each gets: exact files it may write (or "read-only"), the contract
   it codes against, the command that proves it is done, and a required report format (files, commands + results,
@@ -84,7 +109,7 @@ Run from the worktree root. The loop scripts set `JAVA_HOME`, `ANDROID_HOME`, `G
 - The parent verifies before integrating: `git diff --stat` shows only the files that subagent owns, and the parent
   re-runs the subagent's test command itself. A subagent's summary is a claim, not evidence.
 
-## 7. Never
+## 8. Never
 - Edit `AGENTS.md`, `CLAUDE.md`, `scripts/`, `.github/`, `.githooks/`, `.claude/`, `gradle/wrapper/`, lint baselines.
 - Weaken a check to make it pass: no lint suppressions without a comment explaining why, no lowering test
   assertions, no `@Ignore`, no deleting tests, no `-x test`.

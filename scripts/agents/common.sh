@@ -26,7 +26,9 @@ log()   { printf '%s [%s] %s\n' "$(date +%H:%M:%S)" "${WHO:-?}" "$*"; }
 gate() {
   local g rc
   g=$(mktemp)
-  git show origin/main:scripts/gate.sh > "$g" 2>/dev/null || cp scripts/gate.sh "$g"
+  if ! git show origin/main:scripts/gate.sh > "$g" 2>/dev/null || [[ ! -s $g ]]; then
+    rm -f "$g"; echo "POLICY: scripts/gate.sh is missing on origin/main; refusing to treat this as a pass"; return 2
+  fi
   bash "$g" "$@"; rc=$?
   rm -f "$g"
   return $rc
