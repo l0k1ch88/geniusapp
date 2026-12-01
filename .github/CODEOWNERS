@@ -1,0 +1,9 @@
+# With "Require review from Code Owners" on,
+# any PR touching the referee or the agent instructions needs your approval explicitly.
+/scripts/        @l0k1ch88
+/.github/        @l0k1ch88
+/.githooks/      @l0k1ch88
+/.claude/        @l0k1ch88
+/AGENTS.md       @l0k1ch88
+/CLAUDE.md       @l0k1ch88
+/gradle/wrapper/ @l0k1ch88

@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# pre-push: blocks accidental direct pushes to protected branches from any worktree.
+# A speed bump only (--no-verify skips it); the GitHub ruleset on main is the real enforcement.
+while read -r _local_ref _local_sha remote_ref _remote_sha; do
+  case $remote_ref in
+    refs/heads/main|refs/heads/master|refs/heads/release/*)
+      echo "pre-push: direct push to ${remote_ref#refs/heads/} is blocked. Open a pull request." >&2
+      exit 1 ;;
+  esac
+done
+exit 0
