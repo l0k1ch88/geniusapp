@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Original mark: two stacked lyric "highlight" bars with an accent quote block. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:fillColor="#FFFFFFFF" android:pathData="M30,40h42v10h-42z" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M30,54h30v10h-30z" />
+    <path android:fillColor="#FFFFB45C" android:pathData="M30,70h14v4h-14z" />
+    <path android:fillColor="#FF111111" android:pathData="M34,43h20v4h-20z" />
+    <path android:fillColor="#FF111111" android:pathData="M34,57h14v4h-14z" />
+</vector>
