@@ -71,7 +71,7 @@ run_code() {
 1. Read .agent/TASK.json (task, owned paths, acceptance command, notes) and the spec file it names.
 2. Follow AGENTS.md, especially section 3 (Graphify first) and section 6 'Agent task protocol'.
 3. Change only files matching the globs in .agent/owns.txt. Do not commit, push, switch branches or touch the board.
-4. Done means: 'bash scripts/gate.sh --fast --owns .agent/owns.txt' exits 0 AND the task's accept command passes.
+4. Done means: the task's accept command passes AND 'bash scripts/gate.sh --fast --owns .agent/owns.txt' exits 0. If Git Bash cannot start in your sandbox, use the fallback in AGENTS.md section 2 instead of the gate: that still counts as done, because this runner re-runs the real gate and the accept command after your session. Write 'STATUS: blocked' only for something a human must decide (a path you do not own, a wrong or impossible spec).
 5. Finish by writing .agent/RESULT.md. First line exactly 'STATUS: done' or 'STATUS: blocked'. Then: what changed, tests added, commands run with results, open questions for the human reviewer.
 $extra"
   log "working $id on $br (attempt $((attempts + 1)))"
