@@ -13,6 +13,7 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.graphics.withScale
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -96,12 +97,10 @@ fun VideoPlayerScreen(vm: ProjectViewModel, sync: Boolean, onBack: () -> Unit) {
                 DisposableEffect(composer) { onDispose { composer.release() } }
                 Canvas(Modifier.aspectRatio(composer.width.toFloat() / composer.height)) {
                     drawIntoCanvas {
-                        val canvas = it.nativeCanvas
-                        canvas.save()
-                        canvas.scale(size.width / composer.width, size.height / composer.height)
-                        canvas.clipRect(0f, 0f, composer.width.toFloat(), composer.height.toFloat())
-                        composer.drawFrame(canvas, (pos - start).coerceIn(0, (timeline.durationMs - 1).coerceAtLeast(0)))
-                        canvas.restore()
+                        it.nativeCanvas.withScale(size.width / composer.width, size.height / composer.height) {
+                            clipRect(0f, 0f, composer.width.toFloat(), composer.height.toFloat())
+                            composer.drawFrame(this, (pos - start).coerceIn(0, (timeline.durationMs - 1).coerceAtLeast(0)))
+                        }
                     }
                 }
             }

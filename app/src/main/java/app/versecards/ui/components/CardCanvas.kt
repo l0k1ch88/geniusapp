@@ -17,6 +17,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.graphics.withScale
 import app.versecards.appContainer
 import app.versecards.data.BackgroundLoad
 import app.versecards.model.AspectRatio
@@ -75,11 +76,9 @@ fun CardCanvas(
         val sx = size.width / aspect.widthPx
         val sy = size.height / aspect.heightPx
         drawIntoCanvas { canvas ->
-            val native = canvas.nativeCanvas
-            native.save()
-            native.scale(sx, sy)
-            PreviewRenderer.draw(native, project, card, background)
-            native.restore()
+            canvas.nativeCanvas.withScale(sx, sy) {
+                PreviewRenderer.draw(this, project, card, background)
+            }
         }
         if (showGuides && aspect == AspectRatio.PORTRAIT_9_16) {
             drawGuides(CardLayoutCalculator.guideBox(aspect, project.guides), sx, sy)

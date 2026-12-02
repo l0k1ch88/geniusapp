@@ -7,6 +7,7 @@ import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.media.MediaMuxer
+import androidx.core.graphics.createBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -52,7 +53,7 @@ class H264VideoEncoder {
             encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             encoder.start()
             val writer = MediaMuxer(output.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4).also { muxer = it }
-            val image = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { bitmap = it }
+            val image = createBitmap(w, h, Bitmap.Config.ARGB_8888).also { bitmap = it }
             val canvas = Canvas(image).apply { scale(w.toFloat() / source.width, h.toFloat() / source.height) }
             val pixels = IntArray(w * h)
             val y = ByteArray(w * h)

@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.withTranslation
 import app.versecards.model.AspectRatio
 import app.versecards.model.Card
 import app.versecards.model.Project
@@ -96,17 +98,16 @@ class VideoFrameComposer(
         if (si < 0) return
         val seg = timeline.segments[si]
         val fade = transitionProgress(si, timeMs)
-        canvas.save()
-        canvas.translate(offsetX, offsetY)
-        canvas.clipRect(0f, 0f, cardW.toFloat(), cardH.toFloat())
-        if (fade != null) {
-            val prev = timeline.segments[si - 1]
-            drawCard(canvas, prev, timeMs, alpha = 255)
-            drawCard(canvas, seg, timeMs, alpha = (fade * 255).toInt())
-        } else {
-            drawCard(canvas, seg, timeMs, alpha = 255)
+        canvas.withTranslation(offsetX, offsetY) {
+            clipRect(0f, 0f, cardW.toFloat(), cardH.toFloat())
+            if (fade != null) {
+                val prev = timeline.segments[si - 1]
+                drawCard(this, prev, timeMs, alpha = 255)
+                drawCard(this, seg, timeMs, alpha = (fade * 255).toInt())
+            } else {
+                drawCard(this, seg, timeMs, alpha = 255)
+            }
         }
-        canvas.restore()
     }
 
     private fun drawCard(canvas: Canvas, seg: TimelineSegment, timeMs: Long, alpha: Int) {
@@ -126,7 +127,7 @@ class VideoFrameComposer(
     private fun layer(index: Int, foregroundOnly: Boolean): Bitmap {
         val key = index to foregroundOnly
         cache[key]?.let { if (!it.isRecycled) return it }
-        val bmp = Bitmap.createBitmap(cardW, cardH, Bitmap.Config.ARGB_8888)
+        val bmp = createBitmap(cardW, cardH, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
         val card = cardAt(index)
         if (foregroundOnly) renderer.drawForeground(c, cardProject, card) else renderer.draw(c, cardProject, card, backgroundBitmap)

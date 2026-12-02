@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.net.Uri
 import androidx.core.content.FileProvider
+import androidx.core.graphics.createBitmap
 import androidx.documentfile.provider.DocumentFile
 import app.versecards.data.BackgroundImageStore
 import app.versecards.model.Background
@@ -200,7 +201,7 @@ class ExportManager(
                 ?: throw ExportException("The background image is missing. Choose it again in Design before exporting.")
         }
         val renderer = CardRenderer(BackgroundPainter())
-        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val bitmap = createBitmap(w, h, Bitmap.Config.ARGB_8888)
         try {
             val canvas = Canvas(bitmap)
             project.cards.forEachIndexed { index, card ->
