@@ -1,0 +1,24 @@
+Copyright (c) 2026 l0k1ch88. All rights reserved.
+
+Verse Cards ("the Software") is published in this repository so that its source code can be read. No open-source
+licence is granted.
+
+You may:
+- view the source code on GitHub, and fork it on GitHub as GitHub's Terms of Service allow;
+- download the app packages (APKs) published on this repository's Releases page and install them on your own
+  devices for personal use.
+
+You may not, without prior written permission from the copyright holder:
+- copy, modify, merge, publish, distribute, sublicense or sell the Software or any part of it;
+- use any part of the source code, artwork or text in another project or product;
+- redistribute the app packages, modified or unmodified.
+
+Third-party libraries included in the app (for example AndroidX, Jetpack Compose, Media3 and kotlinx) remain under
+their own licences.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+Verse Cards is not affiliated with, endorsed by or connected to Genius Media Group.

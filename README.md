@@ -132,3 +132,10 @@ The **Import lyrics** button in the app explains this. `lyrics/LyricsProvider.kt
 - **Folder exports.** Some storage providers (certain cloud drives) may rename files they create. The exporter detects a renamed file and stops with an error instead of producing an out-of-order sequence.
 - **Undo.** Undo covers card operations and regeneration in the current session only. Ordinary text edits are not undoable.
 - **Tested environment.** Behaviour was verified on an Android 17 (API 37) emulator only. Older Android versions (down to the minimum, API 29) and real devices were not tested. See [`docs/VERIFICATION.md`](docs/VERIFICATION.md) for the full checklist and [`docs/qa/`](docs/qa/) for the exploratory-test report and screenshots.
+
+## Licence
+
+Copyright (c) 2026 l0k1ch88. **All rights reserved.** The source is public so that it can be read, but no
+open-source licence is granted: you may not copy, modify, redistribute or reuse it without written permission.
+You may install the APKs from the [Releases](https://github.com/l0k1ch88/geniusapp/releases) page for personal use.
+See [`LICENSE`](LICENSE) for the full terms. Third-party libraries keep their own licences.
