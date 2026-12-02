@@ -35,7 +35,10 @@ MAX_ATTEMPTS = int(os.environ.get("BOARD_MAX_ATTEMPTS", "3"))
 MAX_NOTES, MAX_NOTE_CHARS = 25, 6000
 
 if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(newline="\n")  # bash on Windows must never see \r
+    # bash on Windows must never see \r. UTF-8 because notes carry arrows, Cyrillic and emoji: with the Windows
+    # console code page (e.g. cp1251) printing them raised UnicodeEncodeError and PR bodies lost their notes.
+    sys.stdout.reconfigure(newline="\n", encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
 
 
 def die(msg, code=1):
