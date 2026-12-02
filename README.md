@@ -1,10 +1,17 @@
 # Verse Cards
 
-Verse Cards is a native Android app that turns a song's lyrics into a numbered sequence of lyric cards: short passages set over a background, exported as PNG images you import, in order, into CapCut, TikTok, Instagram or any other video editor.
+Verse Cards turns lyrics and a background into numbered PNG cards or a lyric video with a timed song excerpt.
 
 The cards are styled in the spirit of the familiar "lyric card": bold type on per-line highlight bars and a small song and artist label. The design, name and icon are original. **This app is not affiliated with, endorsed by or connected to Genius Media Group** and uses none of its logos or assets.
 
 Everything runs on the device. There is no account, no backend and no analytics, and the app requests no network, storage or media permissions.
+
+## Make a lyric video
+
+1. Enter the song and lyrics on **Song**. In **Design**, choose **Apply band look**, then generate cards on **Song** for one lyric line per card. Select any text in the lyrics field and choose **Make card from selection** to add a custom passage.
+2. Choose a background photo, band tag, and watermark in **Design**. In **Video**, choose the song file and drag the excerpt handles to select the part to export. You supply the recording and are responsible for the destination platform’s music rules.
+3. Choose **Tap to sync**, play the excerpt, and tap as each line starts. You can also space cards evenly, import matching LRC timestamps, or adjust a start time by 0.1 seconds.
+4. Play the preview, then choose **Create video**. The square-in-vertical layout centres the card in a black portrait frame. If the excerpt leaves out cards, the app asks for confirmation before exporting. The MP4 goes to `Movies/VerseCards`, and the app opens the share sheet. Leaving audio empty creates a silent video.
 
 ## Features
 
@@ -53,22 +60,23 @@ export ANDROID_HOME=$HOME/Android/Sdk
 
 Alternatively, create `local.properties` with `sdk.dir=/path/to/Android/Sdk`. Android Studio does this for you when you open the project.
 
-The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk` (about 65 MB, because debug builds aren't shrunk). It isn't committed to the repository. Install it on a device or emulator with:
+The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. To install it on the verification emulator, run:
 
 ```powershell
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb -s emulator-5554 install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
 ### Tests
 
 ```powershell
 .\gradlew.bat testDebugUnitTest          # JVM unit tests (no device needed)
-.\gradlew.bat connectedDebugAndroidTest  # instrumented tests (needs a running emulator/device)
+$env:ANDROID_SERIAL = 'emulator-5554'
+.\gradlew.bat connectedDebugAndroidTest  # instrumented tests on the emulator
 .\gradlew.bat lintDebug
 ```
 
-- **Unit tests** (`app/src/test`): lyric parsing and splitting rules (stanza boundaries, blank lines, section labels, repeated lines, Unicode/emoji, long lines, the 1–4 line limits); card ordering and every edit operation; change detection for "Regenerate"; JSON persistence (round trip, overwrite, delete, corrupt files, unknown keys); overflow detection and text-area geometry for all aspect ratios; export file naming and zero-padding.
-- **Instrumented tests** (`app/src/androidTest`): overflow detection with Android's real text layout; export of numbered PNGs at the exact size for every aspect ratio; ZIP entry order; preview-vs-export pixel comparison; a missing-background error; and a UI test that creates a project, enters Unicode lyrics, generates cards and checks they were saved.
+- **Unit tests** (`app/src/test`) cover lyric parsing, splitting, ordering and edit operations, plus regeneration, JSON persistence, overflow, layout geometry, file naming, selection placement, video timing and matching LRC timestamps.
+- **Instrumented tests** (`app/src/androidTest`) cover project creation, Unicode lyric entry and saving, Android text layout, PNG sizes, ZIP order, preview and export pixel comparison, missing backgrounds, H.264 frame colours and duration, encoder cancellation, and gallery export with a clipped WAV source.
 
 ## Using the app
 
@@ -87,9 +95,10 @@ Kotlin, Jetpack Compose (Material 3), single activity, manual dependency contain
 | `model` | Serializable project data: `Project`, `Card`, `SplitSettings`, `CardStyle`, `Background`, `GuideSettings`, `AspectRatio`. |
 | `lyrics` | Pure Kotlin: `LyricsParser` (stanzas and labels), `CardGenerator` (split modes), `CardOperations` (split/merge/move/reorder), `LyricsProvider` (import extension point). |
 | `render` | `CardLayoutCalculator` (pure geometry and overflow against a `TextMeasurer`), `AndroidTextEngine` (StaticLayout), `CardRenderer` (draws a card), `BackgroundPainter` (cover-fit, pan/zoom, software blur). |
-| `data` | `FileProjectRepository` (one JSON file per project, atomic writes), `ProjectSession` (shared working copy, debounced autosave, undo, overflow analysis), `BackgroundImageStore` (image import and decoding). |
+| `data` | `FileProjectRepository` (one JSON file per project, atomic writes), `ProjectSession` (shared working copy, debounced autosave, undo, overflow analysis), `BackgroundImageStore` and `AudioStore` (local media import). |
 | `export` | `ExportNaming`, `ExportManager` (render → PNG → folder / ZIP / share; progress, cancellation, errors). |
-| `ui` | Compose screens: projects, editor tabs (Song, Cards, Design, Export), card editor, sequence preview, manual breaks. |
+| `video` | Timeline and LRC processing, frame composition, H.264 encoding, AAC muxing through Media3 and gallery saving. |
+| `ui` | Compose screens for projects, the Song, Cards, Design, Video and Export tabs, card editing, preview, manual breaks and tap sync. |
 
 **Preview matches export by construction.** The preview runs the same `CardRenderer` on a canvas scaled from export pixels to screen size, so line breaking, overflow and placement are identical. Blur runs on a working bitmap sized from the export canvas, so it matches too. Guides and the red overflow outline are separate overlays and never reach the exported bitmap.
 
@@ -110,13 +119,13 @@ The **Import lyrics** button in the app explains this. `lyrics/LyricsProvider.kt
 
 ## Privacy
 
-- Projects and background images stay in app-private storage (`files/projects`, `files/backgrounds`). Nothing is uploaded.
-- Images leave the app only when you export or share them, through the system picker or share sheet.
+- Projects, background images and imported audio stay in app-private storage (`files/projects`, `files/backgrounds`, `files/audio`). Nothing is uploaded.
+- PNGs and MP4s leave app-private storage when you export or share them. Videos saved to the gallery go to `Movies/VerseCards`.
 - Background images are chosen with the system Photo Picker, which needs no storage permission. The app keeps its own copy, so a later revocation of the picker's access doesn't break the project. If that copy goes missing (for example after restoring a backup without it), the app says so and asks you to choose the image again.
 
 ## Limitations and known gaps
 
-- **No lyric import** (see above). There is also no video generation, audio or timing, by design.
+- **No lyric import** (see above).
 - **Approximate guides.** Safe-area guides are approximations. TikTok and Instagram change their overlays and don't publish exact specifications.
 - **Long exports.** An export runs in the app process. If Android kills the app in the background during a very long export, run it again. The status panel shows how far it got.
 - **Fonts.** The app uses the device's system fonts (sans, condensed, serif, mono). Glyph shapes and emoji artwork can differ slightly between devices and Android versions. The preview and the export on the same device always match.

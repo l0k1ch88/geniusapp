@@ -143,7 +143,8 @@ fun CardsTab(
         ConfirmDialog(
             title = "Regenerate cards?",
             text = "This replaces all ${project.cards.size} cards with $count new cards made from the lyrics." +
-                (if (project.cardsEditedSinceGeneration) " Your manual card edits will be lost." else "") + " You can undo this right afterwards.",
+                (if (project.cardsEditedSinceGeneration) " Your manual card edits will be lost." else "") +
+                (if (project.video.cardTimings.isNotEmpty()) " Video timings will be cleared." else "") + " You can undo this right afterwards.",
             confirmLabel = "Replace cards",
             onConfirm = { confirmRegenerate = false; vm.generateCards() },
             onDismiss = { confirmRegenerate = false },

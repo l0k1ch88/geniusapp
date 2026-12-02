@@ -187,6 +187,9 @@ internal object UndoMerge {
         Field({ it.globalStyle }, { p, v -> p.copy(globalStyle = v as app.versecards.model.CardStyle) }),
         Field({ it.background }, { p, v -> p.copy(background = v as app.versecards.model.Background) }),
         Field({ it.guides }, { p, v -> p.copy(guides = v as app.versecards.model.GuideSettings) }),
+        Field({ it.bandTag }, { p, v -> p.copy(bandTag = v as String) }),
+        Field({ it.watermark }, { p, v -> p.copy(watermark = v as String) }),
+        Field({ it.video }, { p, v -> p.copy(video = v as app.versecards.model.VideoSettings) }),
     )
 
     /** Returns [current] with the change before->after reverted, or null if a changed field was edited since. */

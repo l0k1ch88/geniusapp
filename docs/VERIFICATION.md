@@ -1,8 +1,26 @@
 # Verification report
 
+## Version 1.1.0 feature branch
+
+Verified on 2026-12-02 with JDK 17, Gradle 9.9.3, and Android 17 (API 37) on `verse_api37`, serial `emulator-5554`.
+
+| Check | Result |
+|---|---|
+| `assembleDebug` | Built `app-debug.apk` for `app.versecards` version `1.1.0` (code `2`). `apksigner verify` passed using APK Signature Scheme v2. |
+| `testDebugUnitTest` | 151 passed, 0 failed or skipped. |
+| `lintDebug` | 0 errors, 10 warnings (9 Kotlin extension suggestions and one API 33 manifest attribute warning; tracked as task T-006). |
+| `assembleDebugAndroidTest` and serial-pinned `adb shell am instrument -w` | 10 passed. The video cases verify 1080×1920 H.264 frame colours and duration, cancelled encoder cleanup, WAV import, both tracks of a 2 s excerpt within 50 ms, and two exports with the same file name keeping both share URIs readable. One earlier full run failed `shareExportWritesNumberedPngsAtExactSizeForEveryRatio` once (it passes alone and in the final run); the cause is a status/job race in `ExportManager`, tracked as task T-003. |
+| UI on the emulator | Six one-line Band cards; dark-mode preview labels readable; **Back 5 s** jumps −5.1 s with audio and −5.0 s in a silent preview while playback continues; excerpt 2.92–27.82 s; **Create video** saved to `Movies/VerseCards` and opened the share sheet. |
+| Exported MP4 (`build/qa-1.1.0/check_export.py`) | H.264 1080×1920 at 30 fps, 24.933 s; AAC 24.925 s for a 24.901 s excerpt (before the PCM trim it was 24.995 s); a 440 Hz tone at the start, middle and end; the contact sheet shows the intro, then the six cards in order on a centred square Band card with the tag and watermark. |
+
+The debug build is at `dist/VerseCards-1.1.0-debug.apk`, the same bytes as the APK installed for these checks.
+SHA-256 `8CDB43C8559A3C128C34DF7011560F28B3E57727EBB9556CAEF9FEE7B99EED89`.
+
+## Version 1.0.0 environment
+
 Date: 2026-12-01. Environment: Windows 11, JDK 17, Gradle 9.9.3, AGP 9.5.3, Kotlin 2.4.21, Compose BOM 2026.11.01. Device: Android Emulator `verse_api37` (Android 17, API 37, Pixel 7 profile, x86_64).
 
-## Checks that were run
+## Version 1.0.0 checks
 
 | Check | Result |
 |---|---|

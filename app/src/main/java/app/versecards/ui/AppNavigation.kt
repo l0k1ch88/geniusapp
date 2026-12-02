@@ -1,6 +1,10 @@
 package app.versecards.ui
 
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.dropUnlessResumed
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -16,12 +20,14 @@ import app.versecards.ui.editor.BreaksScreen
 import app.versecards.ui.editor.ProjectEditorScreen
 import app.versecards.ui.preview.SequencePreviewScreen
 import app.versecards.ui.projects.ProjectsScreen
+import app.versecards.ui.video.VideoPlayerScreen
 import kotlinx.serialization.Serializable
 
 @Serializable object ProjectsRoute
 @Serializable data class EditorRoute(val projectId: String)
 @Serializable data class CardRoute(val projectId: String, val cardId: String)
 @Serializable data class PreviewRoute(val projectId: String, val startIndex: Int)
+@Serializable data class VideoRoute(val projectId: String, val sync: Boolean)
 @Serializable data class BreaksRoute(val projectId: String)
 
 @Composable
@@ -44,8 +50,15 @@ fun AppNavigation() {
                 onBack = dropUnlessResumed { nav.popBackStack() },
                 onOpenCard = { cardId -> nav.navigate(CardRoute(route.projectId, cardId)) },
                 onPreview = { start -> nav.navigate(PreviewRoute(route.projectId, start)) },
+                onVideoPlayer = { sync -> nav.navigate(VideoRoute(route.projectId, sync)) },
                 onEditBreaks = { nav.navigate(BreaksRoute(route.projectId)) },
             )
+        }
+        composable<VideoRoute> { entry ->
+            val route = entry.toRoute<VideoRoute>()
+            Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                VideoPlayerScreen(projectViewModel(route.projectId), route.sync, dropUnlessResumed { nav.popBackStack() })
+            }
         }
         composable<CardRoute> { entry ->
             val route = entry.toRoute<CardRoute>()

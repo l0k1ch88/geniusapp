@@ -14,6 +14,9 @@ import app.versecards.model.GuideSettings
 import app.versecards.model.Project
 import app.versecards.model.SplitMode
 import app.versecards.model.SplitSettings
+import app.versecards.model.VideoLayout
+import app.versecards.model.VideoSettings
+import app.versecards.lyrics.SelectionPlacement
 import app.versecards.render.CardIssues
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
@@ -150,7 +153,7 @@ class ProjectViewModel(private val projectId: String, private val container: App
         val texts = CardGenerator.generate(p.lyrics, p.splitSettings)
         val replacing = p.cards.isNotEmpty()
         edit(if (replacing) "regenerate cards" else null) {
-            it.copy(cards = ops.fromLines(texts), generatedSignature = it.currentSignature, cardsEditedSinceGeneration = false)
+            it.copy(cards = ops.fromLines(texts), generatedSignature = it.currentSignature, cardsEditedSinceGeneration = false, video = it.video.copy(cardTimings = emptyMap()))
         }
         message("Created ${texts.size} cards", undoable = replacing)
         return true
@@ -287,6 +290,119 @@ class ProjectViewModel(private val projectId: String, private val container: App
         }
     }
 
+    // ---- Band template, watermark ----
+
+    /** Applies the square band look (and 1 line per card, the usual lyric-video rhythm). */
+    fun applyBandPreset() {
+        edit("apply band look") { p ->
+            p.copy(
+                globalStyle = CardStyle.BAND_PRESET.copy(fontFamily = p.globalStyle.fontFamily),
+                aspectRatio = AspectRatio.SQUARE_1_1,
+                splitSettings = p.splitSettings.copy(mode = SplitMode.LINES, linesPerCard = 1),
+                video = p.video.copy(layout = VideoLayout.SQUARE_IN_VERTICAL),
+            )
+        }
+        message("Band look applied: square cards, 1 line per card. Regenerate cards on the Song tab to use 1 line per card.", undoable = true)
+    }
+
+    fun setBandTag(value: String) = edit { it.copy(bandTag = value.take(40)) }
+    fun setWatermark(value: String) = edit { it.copy(watermark = value.take(40)) }
+
+    // ---- Card from selection ----
+
+    /**
+     * Makes a card from a selected span of the lyrics and inserts it where that text falls in
+     * the sequence. Returns the new card's id.
+     */
+    fun addCardFromSelection(selected: String, selectionStart: Int): String? {
+        val p = current() ?: return null
+        val lines = app.versecards.lyrics.LyricsParser.normalizeLineEndings(selected).split('\n')
+            .map(app.versecards.lyrics.LyricsParser::cleanLine).filter { it.isNotEmpty() }
+        if (lines.isEmpty()) {
+            message("Select some lyrics first.")
+            return null
+        }
+        val index = SelectionPlacement.insertIndex(p.lyrics, selectionStart, p.cards)
+        val card = Card(id = java.util.UUID.randomUUID().toString(), lines = lines)
+        editCards("add card from selection") { cards -> cards.toMutableList().apply { add(index.coerceIn(0, size), card) } }
+        message("Added as card ${index + 1}", undoable = true)
+        return card.id
+    }
+
+    // ---- Video ----
+
+    val videoStatus = container.videoExportManager.status
+
+    fun updateVideo(transform: (VideoSettings) -> VideoSettings) = edit { it.copy(video = transform(it.video)) }
+
+    fun importAudio(uri: android.net.Uri) {
+        viewModelScope.launch {
+            container.audio.import(uri)
+                .onSuccess { a ->
+                    edit("change song") { p ->
+                        p.copy(video = p.video.copy(
+                            audioFileName = a.fileName,
+                            audioDisplayName = a.displayName,
+                            audioDurationMs = a.durationMs,
+                            cardTimings = emptyMap(),
+                            startMs = 0L,
+                            endMs = minOf(a.durationMs, DEFAULT_EXCERPT_MS),
+                        ))
+                    }
+                    message("Song added: ${a.displayName}")
+                }
+                .onFailure { message(it.message ?: "The audio couldn't be imported.") }
+        }
+    }
+
+    fun removeAudio() = edit("remove song") { it.copy(video = it.video.copy(audioFileName = null, audioDisplayName = null, audioDurationMs = 0L, startMs = 0L, endMs = null, cardTimings = emptyMap())) }
+
+    fun audioFile(): java.io.File? = current()?.video?.audioFileName?.let { container.audio.fileFor(it) }?.takeIf { it.isFile }
+
+    fun setCardTime(cardId: String, songMs: Long) = updateVideo { v ->
+        v.copy(cardTimings = v.cardTimings + (cardId to songMs.coerceAtLeast(0L)))
+    }
+
+    fun clearCardTime(cardId: String) = updateVideo { v -> v.copy(cardTimings = v.cardTimings - cardId) }
+
+    fun nudgeCardTime(cardId: String, deltaMs: Long) {
+        val p = current() ?: return
+        val (times, _) = app.versecards.video.VideoTimeline.resolveCardTimes(p.cards, p.video)
+        val i = p.cards.indexOfFirst { it.id == cardId }.takeIf { it >= 0 } ?: return
+        setCardTime(cardId, times[i] + deltaMs)
+    }
+
+    fun clearAllTimings() = edit("clear timings") { it.copy(video = it.video.copy(cardTimings = emptyMap())) }
+
+    fun spaceEvenly() {
+        val p = current() ?: return
+        val v = p.video
+        val end = v.endMs ?: (if (v.audioDurationMs > 0) v.audioDurationMs else v.startMs + p.cards.size * v.defaultCardMs)
+        edit("space cards evenly") { it.copy(video = it.video.copy(cardTimings = app.versecards.video.VideoTimeline.spaceEvenly(it.cards, v.startMs, end))) }
+        message("Cards spaced evenly between ${app.versecards.video.VideoTimeline.formatTime(v.startMs)} and ${app.versecards.video.VideoTimeline.formatTime(end)}", undoable = true)
+    }
+
+    fun importLrc(uri: android.net.Uri) {
+        viewModelScope.launch {
+            val text = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { container.appContext.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) } }.getOrNull()
+            }
+            val p = current() ?: return@launch
+            if (text == null) { message("That file couldn't be read."); return@launch }
+            val lrc = app.versecards.video.LrcParser.parse(text)
+            if (lrc.isEmpty()) { message("No timed lines found. LRC lines look like [01:23.45] lyrics."); return@launch }
+            val matched = app.versecards.video.LrcParser.matchToCards(lrc, p.cards)
+            if (matched.isEmpty()) { message("None of the LRC lines matched your cards."); return@launch }
+            edit("import timings") { it.copy(video = it.video.copy(cardTimings = it.video.cardTimings + matched)) }
+            message("Timed ${matched.size} of ${p.cards.size} cards from the LRC file", undoable = true)
+        }
+    }
+
+    fun renderVideo() { current()?.let { container.videoExportManager.render(it) } }
+    fun cancelVideo() = container.videoExportManager.cancel()
+    fun dismissVideoStatus() = container.videoExportManager.dismiss()
+    fun markVideoShareShown() = container.videoExportManager.markShareSheetShown()
+
     // ---- Export ----
 
     fun exportToFolder(treeUri: Uri) { current()?.let { container.exportManager.exportToFolder(it, treeUri) } }
@@ -295,6 +411,11 @@ class ProjectViewModel(private val projectId: String, private val container: App
     fun cancelExport() = container.exportManager.cancel()
     fun markShareSheetShown() = container.exportManager.markShareSheetShown()
     fun dismissExportStatus() = container.exportManager.dismiss()
+
+    companion object {
+        /** Default song excerpt length when audio is added (short-video length). */
+        const val DEFAULT_EXCERPT_MS = 30_000L
+    }
 
     override fun onCleared() {
         session.value?.flush()

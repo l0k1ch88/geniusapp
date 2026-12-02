@@ -2,6 +2,7 @@ package app.versecards.render
 
 import app.versecards.model.AspectRatio
 import app.versecards.model.CardStyle
+import app.versecards.model.CardTemplate
 import app.versecards.model.GuideSettings
 import app.versecards.model.LabelPosition
 import app.versecards.model.TextEffect
@@ -49,6 +50,9 @@ data class CardLayout(
     val overflow: Boolean,
     /** Text block extends outside the safe-area guides (advisory only, does not block export). */
     val outsideGuides: Boolean,
+    /** BAND template: the solid band along the bottom edge; null for CLASSIC. */
+    val bandBox: Box? = null,
+    val bandFontPx: Float = 0f,
 )
 
 object CardLayoutCalculator {
@@ -56,6 +60,9 @@ object CardLayoutCalculator {
     const val LABEL_FONT_PX = 30f
     private const val LABEL_GAP_PX = 28f
     private const val LABEL_HEIGHT_FACTOR = 1.9f
+    const val BAND_HEIGHT_PX = 150f
+    const val BAND_FONT_PX = 28f
+    private const val BAND_GAP_PX = 30f
 
     fun paddingFor(effect: TextEffect, fontPx: Float): Pair<Float, Float> = when (effect) {
         TextEffect.HIGHLIGHT -> fontPx * 0.30f to fontPx * 0.10f
@@ -83,14 +90,19 @@ object CardLayoutCalculator {
         val scale = min(w, h) / REFERENCE_SHORT_SIDE
         val fontPx = style.fontSizePx * scale
 
+        val isBand = style.template == CardTemplate.BAND
+        val bandBox = if (isBand) Box(0f, h - BAND_HEIGHT_PX * scale, w.toFloat(), h.toFloat()) else null
+        val marginBottomPx = h * style.marginBottom.coerceIn(0f, CardStyle.MAX_MARGIN)
         val textArea = Box(
             left = w * style.marginLeft.coerceIn(0f, CardStyle.MAX_MARGIN),
             top = h * style.marginTop.coerceIn(0f, CardStyle.MAX_MARGIN),
             right = w * (1f - style.marginRight.coerceIn(0f, CardStyle.MAX_MARGIN)),
-            bottom = h * (1f - style.marginBottom.coerceIn(0f, CardStyle.MAX_MARGIN)),
+            // In BAND mode the lyrics sit above the band; the bottom margin adds extra space above it.
+            bottom = if (bandBox != null) bandBox.top - BAND_GAP_PX * scale - marginBottomPx else h - marginBottomPx,
         )
 
-        val showLabel = style.showLabel && !label.isNullOrBlank()
+        // The band carries the song metadata, so the separate label is not drawn in BAND mode.
+        val showLabel = !isBand && style.showLabel && !label.isNullOrBlank()
         val labelFontPx = LABEL_FONT_PX * scale
         val labelHeight = labelFontPx * LABEL_HEIGHT_FACTOR
         val gap = LABEL_GAP_PX * scale
@@ -146,6 +158,8 @@ object CardLayoutCalculator {
             availableHeight = availableHeight,
             overflow = overflow,
             outsideGuides = outsideGuides,
+            bandBox = bandBox,
+            bandFontPx = BAND_FONT_PX * scale,
         )
     }
 }

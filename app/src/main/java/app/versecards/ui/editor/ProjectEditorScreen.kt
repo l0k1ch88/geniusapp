@@ -43,7 +43,7 @@ import app.versecards.ui.LoadState
 import app.versecards.ui.ProjectViewModel
 import app.versecards.ui.components.NoticeCard
 
-enum class EditorTab(val label: String) { SONG("Song"), CARDS("Cards"), DESIGN("Design"), EXPORT("Export") }
+enum class EditorTab(val label: String) { SONG("Song"), CARDS("Cards"), DESIGN("Design"), VIDEO("Video"), EXPORT("Export") }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -52,6 +52,7 @@ fun ProjectEditorScreen(
     onBack: () -> Unit,
     onOpenCard: (String) -> Unit,
     onPreview: (Int) -> Unit,
+    onVideoPlayer: (Boolean) -> Unit,
     onEditBreaks: () -> Unit,
 ) {
     val project by vm.project.collectAsStateWithLifecycle()
@@ -103,6 +104,7 @@ fun ProjectEditorScreen(
                                         EditorTab.SONG -> Icons.Filled.Lyrics
                                         EditorTab.CARDS -> Icons.Filled.ViewAgenda
                                         EditorTab.DESIGN -> Icons.Filled.Palette
+                                        EditorTab.VIDEO -> Icons.Filled.PlayArrow
                                         EditorTab.EXPORT -> Icons.Filled.FileUpload
                                     },
                                     contentDescription = if (problemCount > 0) "$problemCount cards need attention" else null,
@@ -125,6 +127,7 @@ fun ProjectEditorScreen(
                     EditorTab.SONG -> SongTab(p, vm, onGenerated = { tabIndex = EditorTab.CARDS.ordinal }, onEditBreaks = onEditBreaks)
                     EditorTab.CARDS -> CardsTab(p, issues, vm, onOpenCard = onOpenCard, onPreview = onPreview, onGoToSong = { tabIndex = EditorTab.SONG.ordinal }, onGoToDesign = { tabIndex = EditorTab.DESIGN.ordinal })
                     EditorTab.DESIGN -> DesignTab(p, vm)
+                    EditorTab.VIDEO -> VideoTab(p, vm, onVideoPlayer)
                     EditorTab.EXPORT -> ExportTab(p, issues, vm, onOpenCard = onOpenCard, onGoToDesign = { tabIndex = EditorTab.DESIGN.ordinal })
                 }
             }
