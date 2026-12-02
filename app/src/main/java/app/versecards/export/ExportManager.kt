@@ -14,6 +14,7 @@ import app.versecards.render.BackgroundPainter
 import app.versecards.render.CardRenderer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
@@ -67,13 +68,16 @@ class ExportManager(
 ) {
     private val _status = MutableStateFlow<ExportStatus>(ExportStatus.Idle)
     val status: StateFlow<ExportStatus> = _status.asStateFlow()
+    private val lifecycleLock = Any()
     private var job: Job? = null
     private val resolver: ContentResolver get() = context.contentResolver
 
-    val isRunning: Boolean get() = job?.isActive == true
+    val isRunning: Boolean get() = status.value is ExportStatus.Running
 
     fun dismiss() {
-        if (!isRunning) _status.value = ExportStatus.Idle
+        synchronized(lifecycleLock) {
+            if (!isRunning) _status.value = ExportStatus.Idle
+        }
     }
 
     fun markShareSheetShown() {
@@ -81,7 +85,7 @@ class ExportManager(
     }
 
     fun cancel() {
-        job?.cancel()
+        synchronized(lifecycleLock) { job }?.cancel()
     }
 
     fun exportToFolder(project: Project, treeUri: Uri) = start(project, ExportTarget.FOLDER) { progress ->
@@ -113,6 +117,7 @@ class ExportManager(
         val root = File(context.cacheDir, SHARE_DIR)
         root.deleteRecursively() // previous share batches are no longer needed
         val dir = File(root, System.currentTimeMillis().toString()).apply { mkdirs() }
+        progress.shareDir = dir
         val authority = "${context.packageName}.fileprovider"
         progress.location = "temporary share files"
         if (asZip) {
@@ -134,26 +139,45 @@ class ExportManager(
     private class Progress(val total: Int) {
         var done = 0
         var location: String? = null
+        var shareDir: File? = null
     }
 
     private fun start(project: Project, target: ExportTarget, block: suspend (Progress) -> ExportStatus) {
-        if (isRunning) return
-        val snapshot = project
-        val progress = Progress(snapshot.cards.size)
-        _status.value = ExportStatus.Running(snapshot.id, target, 0, progress.total)
-        job = scope.launch(Dispatchers.IO) {
-            _status.value = try {
-                if (snapshot.cards.isEmpty()) throw ExportException("There are no cards to export.")
-                block(progress)
-            } catch (e: CancellationException) {
-                ExportStatus.Cancelled(snapshot.id, progress.done, progress.total, progress.location)
-            } catch (e: OutOfMemoryError) {
-                ExportStatus.Failed(snapshot.id, target, "The device ran out of memory while rendering card ${progress.done + 1}. Close other apps and try again.", progress.done, progress.total, progress.location)
-            } catch (e: Exception) {
-                val reason = e.message ?: e.javaClass.simpleName
-                ExportStatus.Failed(snapshot.id, target, "Export stopped at card ${progress.done + 1} of ${progress.total}: $reason", progress.done, progress.total, progress.location)
+        val progress = Progress(project.cards.size)
+        var result: ExportStatus? = null
+        val launched = synchronized(lifecycleLock) {
+            if (isRunning) return
+            scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+                result = try {
+                    if (project.cards.isEmpty()) throw ExportException("There are no cards to export.")
+                    block(progress).also { ensureActive() }
+                } catch (e: CancellationException) {
+                    if (progress.shareDir?.deleteRecursively() == true) progress.location = null
+                    ExportStatus.Cancelled(project.id, progress.done, progress.total, progress.location)
+                } catch (e: OutOfMemoryError) {
+                    ExportStatus.Failed(project.id, target, "The device ran out of memory while rendering card ${progress.done + 1}. Close other apps and try again.", progress.done, progress.total, progress.location)
+                } catch (e: Exception) {
+                    val reason = e.message ?: e.javaClass.simpleName
+                    ExportStatus.Failed(project.id, target, "Export stopped at card ${progress.done + 1} of ${progress.total}: $reason", progress.done, progress.total, progress.location)
+                }
+            }.also {
+                job = it
+                _status.value = ExportStatus.Running(project.id, target, 0, progress.total)
             }
         }
+        // Publish after the worker exits, including when cancellation prevented it from starting.
+        launched.invokeOnCompletion { cause ->
+            val finished = result ?: if (cause is CancellationException) {
+                ExportStatus.Cancelled(project.id, progress.done, progress.total, progress.location)
+            } else {
+                ExportStatus.Failed(project.id, target, "The export could not finish.", progress.done, progress.total, progress.location)
+            }
+            synchronized(lifecycleLock) {
+                job = null
+                _status.value = finished
+            }
+        }
+        launched.start()
     }
 
     private suspend fun writeZip(project: Project, stream: OutputStream, progress: Progress) {
