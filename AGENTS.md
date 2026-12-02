@@ -14,7 +14,7 @@ Keep it under 32 KiB: Codex stops reading project docs past its size limit (`pro
 - Packages under `app/src/main/java/app/versecards/`: `model/` (serializable `Project`, `Card`, `CardStyle`...),
   `lyrics/` (pure parser/generator/operations), `render/` (layout + overflow, renderer shared by preview and export),
   `data/` (atomic JSON repository, `ProjectSession`, undo), `export/` (naming, SAF/ZIP/share), `ui/` (screens).
-- The app has **no network, storage or media permissions** and no account. Keep it that way unless a task says otherwise.
+- The app has **no storage or media permissions** and no account. It has `INTERNET` for exactly two hosts: `lrclib.net` (lyrics search and synced lyrics) and the alignment server set by `versecards.alignUrl`. Requests are made only after an explicit user action, never in the background, and send no analytics. Uploading audio always needs a confirmation that names the host. Add no other host unless a task says so.
 - **Never draw the Genius logo or wordmark** or copy Genius assets. The style is "in the spirit of", original.
 - `main` is protected. All changes land through pull requests that a human approves.
 
