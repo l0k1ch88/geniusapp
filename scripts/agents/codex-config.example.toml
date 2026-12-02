@@ -16,19 +16,28 @@
 [mcp_servers.graphify]
 url = "https://api.graphify.com/mcp"
 
+# The agent profile. codex-cli 0.172 reads profiles from their own file: `--profile agent` layers
+# ~/.codex/agent.config.toml over config.toml. Put the keys below (without the [profiles.agent] header) there;
+# older releases read the [profiles.agent] table from config.toml instead.
 [profiles.agent]
 approval_policy = "never"            # headless: nobody is there to approve
-sandbox_mode = "workspace-write"     # may write inside the worktree only
+sandbox_mode = "workspace-write"     # may write inside the worktree, plus writable_roots
 model_reasoning_effort = "medium"    # raise per task with: codex exec -c model_reasoning_effort=high
 
 [sandbox_workspace_write]
 network_access = true                # Gradle resolves dependencies from Google/Maven Central
-# Gradle and the Android tools write outside the worktree. Add the folders they need, using your paths:
+# Gradle and the Android tools write outside the worktree. Without these roots Codex falls back to a private
+# Gradle home and a private debug keystore, and its APKs then cannot be installed over the shared-key build.
+# Use your paths (this machine: GRADLE_USER_HOME is D:/Android/gradle-home, see env.sh):
 writable_roots = [
-  "C:/Users/YOU/.gradle",
+  "D:/Android/gradle-home",
   "C:/Users/YOU/.android",
-  "C:/Users/YOU/AppData/Local/Temp",
+  "C:/Users/YOU/AppData/Local/kotlin",
 ]
+# Git Bash cannot start inside the Windows "unelevated" sandbox (CreateFileMapping, Win32 error 5), so Codex cannot
+# run scripts/gate.sh itself. That is expected: it uses the fallback in AGENTS.md section 2, and the runner re-runs
+# the real gate outside the sandbox. Test a sandbox setting quickly with:
+#   codex sandbox -c sandbox_mode='"workspace-write"' -- powershell -NoProfile -Command "<probe>"
 # If your Codex version's sandbox still blocks Gradle on Windows, run the Codex loop with
 # CODEX_PROFILE pointing at a profile that has sandbox_mode = "danger-full-access". That is acceptable here
 # only because the agent works in a throwaway worktree with no push rights that matter: the gate, the
