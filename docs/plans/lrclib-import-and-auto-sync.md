@@ -1,7 +1,7 @@
 # Plan: LRCLIB import, automatic card sync, cross-tab playback and beat cuts (target 1.2.0)
 
 Status: **D1–D3 accepted (2026-12-02). Specs written: [T-007](../tasks/T-007.md) to [T-022](../tasks/T-022.md).**
-D4 decided 2026-12-02 (Oracle Cloud Ampere A1, CPU-only, DuckDNS + Caddy). D5 is still open; it belongs to T-007. Written against `main` at `9f68049`. No app code has changed yet.
+D4 and D5 decided 2026-12-02 (Oracle Cloud Ampere A1, CPU-only, DuckDNS + Caddy; User-Agent with the TikTok link). Written against `main` at `9f68049`. No app code has changed yet.
 
 ## 1. What changes for the user
 
@@ -33,7 +33,7 @@ D4 decided 2026-12-02 (Oracle Cloud Ampere A1, CPU-only, DuckDNS + Caddy). D5 is
 | D2 | Add the `INTERNET` permission. Network calls happen only after an explicit tap (Search, Sync automatically, the alignment upload). No background traffic, no analytics. | **Accepted 2026-12-02** |
 | D3 | Upload the song to the alignment server, after a confirmation each time that names the host and the file size. The server deletes the audio when the job ends. | **Accepted 2026-12-02** |
 | D4 | The alignment server runs on the owner's Oracle Cloud Always Free Ampere A1 instance (aarch64, resized to 2 OCPU / 12 GB, the account's A1 limit, fresh Ubuntu 24.04), CPU only. HTTPS through a free DuckDNS name (`<name>.duckdns.org`) and Caddy with an automatic Let's Encrypt certificate. `versecards.alignUrl = https://versalyrics.duckdns.org` (live since 2026-12-02; a 3-min song aligns in about 2.5 min). Tier 2 stays hidden while the property is empty. | **Decided 2026-12-02** |
-| D5 | The User-Agent string, `VerseCards/1.2.0 (+<public page or contact>)`. LRCLIB requires a homepage or contact, and the repo is private, so a repo link reaches nobody. | Open, part of T-007 |
+| D5 | The User-Agent string `VerseCards/1.2.0 (+https://www.tiktok.com/@l0k1.music)` (version from `versionName`). LRCLIB asks for a homepage or contact; the repo is private, so the public TikTok is the contact. | **Decided 2026-12-02** |
 
 Not decided by D1–D3: beat analysis. It runs entirely on the device and needs no new permission.
 
@@ -423,7 +423,7 @@ at a time.
 
 | Phase | Task | Agent | Depends on | What |
 |---|---|---|---|---|
-| 0 | [T-007](../tasks/T-007.md) | human | – | Apply D1–D3 to AGENTS.md, decide D5 (D4 is decided). |
+| 0 | [T-007](../tasks/T-007.md) | human | – | Apply D1–D3 to AGENTS.md, record D4 and D5. Merged (#12). |
 | 1 | [T-008](../tasks/T-008.md) | any | – | LRC parser v2, lyrics signature. |
 | 1 | [T-009](../tasks/T-009.md) | claude | – | Card timing mapper, `generateWithSourceLines`, `cardLineSpans`. |
 | 1 | [T-010](../tasks/T-010.md) | claude | T-007 | Contract: model, manifest, Gradle, network config. |
