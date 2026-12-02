@@ -190,6 +190,53 @@ enum class VideoLayout {
 @Serializable
 enum class VideoTransition { CUT, CROSSFADE }
 
+/** Where the card timings of a video came from. */
+@Serializable
+enum class TimingSource { NONE, MANUAL, LRC_FILE, LRCLIB, ALIGNMENT }
+
+/** Whether card starts snap to the nearest beat, the nearest bar start, or not at all. */
+@Serializable
+enum class BeatSnapMode { OFF, BEAT, BAR }
+
+/** The LRCLIB record the lyrics were imported from. */
+@Serializable
+data class LyricsOrigin(
+    val provider: String,
+    val recordId: Long,
+    val trackName: String,
+    val artistName: String,
+    val albumName: String = "",
+    val durationSec: Double = 0.0,
+    val instrumental: Boolean = false,
+)
+
+/** Line-synced lyrics paired with the project's lyrics. */
+@Serializable
+data class SyncedLyrics(
+    /** Raw LRC as received, capped at 256 KB by the caller. */
+    val lrc: String,
+    /** LRCLIB or ALIGNMENT. */
+    val source: TimingSource,
+    /** LyricsSignature.of(lyrics) at the moment the LRC was paired. */
+    val lyricsSignature: String,
+    /** ALIGNMENT only: the audio file the alignment was made for. */
+    val audioFileName: String? = null,
+    val createdAt: Long = 0L,
+)
+
+/** Beats found on the device for one audio file. Times are song positions in ms. */
+@Serializable
+data class BeatGrid(
+    val audioFileName: String,
+    val bpm: Double,
+    val beatsMs: List<Long>,
+    /** 4/4 bar starts (heuristic). */
+    val downbeatsMs: List<Long> = emptyList(),
+    /** 0..1; under 0.3 the UI warns. */
+    val confidence: Float = 0f,
+    val analyzerVersion: Int = 1,
+)
+
 /**
  * Lyric-video settings. Times are positions in the song (ms). [cardTimings] maps card ids to the
  * moment that card appears; cards without a timing are spaced automatically (see VideoTimeline).
@@ -212,6 +259,19 @@ data class VideoSettings(
     val fps: Int = 30,
     /** Seconds per card when no timings exist and no audio is set. */
     val defaultCardMs: Long = 3500L,
+    /** Where [cardTimings] came from. */
+    val timingSource: TimingSource = TimingSource.NONE,
+    /** Show each card this many ms before its line starts. Range 0..500; callers clamp, the model does not. */
+    val syncLeadMs: Long = 0L,
+    /** Beats of the current audio file; null until analysed. */
+    val beatGrid: BeatGrid? = null,
+    val beatSnap: BeatSnapMode = BeatSnapMode.OFF,
+    /** Maximum distance from a beat for a card start to snap. Range 50..400; callers clamp, the model does not. */
+    val beatSnapWindowMs: Int = 200,
+    /** Cards nudged by hand; they are never snapped. */
+    val unsnappedCardIds: Set<String> = emptySet(),
+    /** Pulse the card on each beat. */
+    val beatPulse: Boolean = false,
 ) {
     companion object {
         const val VIDEO_WIDTH = 1080
@@ -251,6 +311,10 @@ data class Project(
     /** Optional small watermark drawn at the centre of the image area (e.g. "loki"). */
     val watermark: String = "",
     val video: VideoSettings = VideoSettings(),
+    /** Set when the lyrics were imported from LRCLIB. */
+    val lyricsOrigin: LyricsOrigin? = null,
+    /** Line-synced lyrics (LRCLIB or alignment) paired with [lyrics]. */
+    val syncedLyrics: SyncedLyrics? = null,
     val createdAt: Long = 0L,
     val updatedAt: Long = 0L,
 ) {
