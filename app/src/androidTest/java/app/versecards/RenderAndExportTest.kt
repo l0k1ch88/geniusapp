@@ -17,6 +17,8 @@ import app.versecards.model.SplitSettings
 import app.versecards.model.TextEffect
 import app.versecards.render.CardAnalyzer
 import app.versecards.render.CardRenderer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -72,30 +74,61 @@ class RenderAndExportTest {
         for (aspect in AspectRatio.entries) {
             val p = project(aspect)
             container.exportManager.exportForShare(p, asZip = false)
-            val status = awaitFinished()
-            assertTrue("export failed: $status", status is ExportStatus.Succeeded)
-            status as ExportStatus.Succeeded
-            assertEquals(ExportTarget.SHARE_IMAGES, status.target)
-            assertEquals(p.cards.size, status.shareUris.size)
-            val names = status.shareUris.map { it.lastPathSegment!! }
-            assertEquals((1..p.cards.size).map { "%03d.png".format(it) }, names)
-            val dir = File(context.cacheDir, "share").listFiles()!!.single()
-            names.forEach { name ->
-                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(File(dir, name).path, opts)
-                assertEquals("$name width for $aspect", aspect.widthPx, opts.outWidth)
-                assertEquals("$name height for $aspect", aspect.heightPx, opts.outHeight)
-                assertEquals("image/png", opts.outMimeType)
-            }
+            assertNumberedPngs(p, awaitFinished(p.id))
             container.exportManager.dismiss()
+            assertEquals(ExportStatus.Idle, container.exportManager.status.value)
         }
     }
 
     @Test
+    fun shareExportCanRestartImmediatelyAfterSuccess() = runBlocking {
+        val manager = container.exportManager
+        val first = project(AspectRatio.PORTRAIT_9_16).copy(id = "immediate-first")
+        val second = project(AspectRatio.SQUARE_1_1).copy(id = "immediate-second")
+        // Resume on the publishing thread to retry from the terminal status emission.
+        val retried = async(Dispatchers.Unconfined) {
+            val finished = awaitFinished(first.id)
+            assertTrue(finished.toString(), finished is ExportStatus.Succeeded)
+            assertFalse(manager.isRunning)
+            manager.exportForShare(second, asZip = false)
+            awaitFinished(second.id)
+        }
+        manager.exportForShare(first, asZip = false)
+        assertNumberedPngs(second, retried.await())
+        assertFalse(manager.isRunning)
+        manager.dismiss()
+        assertEquals(ExportStatus.Idle, manager.status.value)
+    }
+
+    @Test
+    fun cancellingShareExportClearsPartialFilesAndIgnoresOverlappingRequest() = runBlocking {
+        val manager = container.exportManager
+        val p = project().copy(id = "cancel-share", cards = ops.fromLines(listOf(listOf("One"), listOf("Two"))))
+        val other = project(AspectRatio.SQUARE_1_1)
+        val cancelled = async(Dispatchers.Unconfined) {
+            withTimeout(60_000) {
+                manager.status.first { it is ExportStatus.Running && it.projectId == p.id && it.done == 1 }
+            }
+            assertTrue(manager.isRunning)
+            manager.exportForShare(other, asZip = false)
+            manager.dismiss()
+            assertEquals(ExportStatus.Running(p.id, ExportTarget.SHARE_IMAGES, 1, p.cards.size), manager.status.value)
+            manager.cancel()
+            awaitFinished(p.id)
+        }
+        manager.exportForShare(p, asZip = false)
+        assertEquals(ExportStatus.Cancelled(p.id, 1, p.cards.size, null), cancelled.await())
+        assertFalse(manager.isRunning)
+        assertTrue(File(context.cacheDir, "share").list().isNullOrEmpty())
+        manager.dismiss()
+        assertEquals(ExportStatus.Idle, manager.status.value)
+    }
+
+    @Test
     fun zipShareExportContainsOrderedEntries() = runBlocking {
-        val p = project(AspectRatio.SQUARE_1_1)
+        val p = project(AspectRatio.SQUARE_1_1).copy(id = "share-zip")
         container.exportManager.exportForShare(p, asZip = true)
-        val status = awaitFinished() as ExportStatus.Succeeded
+        val status = awaitFinished(p.id) as ExportStatus.Succeeded
         val dir = File(context.cacheDir, "share").listFiles()!!.single()
         val zip = dir.listFiles()!!.single { it.name.endsWith(".zip") }
         ZipFile(zip).use { z ->
@@ -126,16 +159,41 @@ class RenderAndExportTest {
 
     @Test
     fun missingBackgroundImageFailsExportWithClearMessage() = runBlocking {
-        val p = project(background = Background.Image(fileName = "does-not-exist.jpg"))
+        val p = project(background = Background.Image(fileName = "does-not-exist.jpg")).copy(id = "missing-background")
         container.exportManager.exportForShare(p, asZip = false)
-        val status = awaitFinished()
+        val status = awaitFinished(p.id)
         assertTrue(status is ExportStatus.Failed)
         assertTrue((status as ExportStatus.Failed).message.contains("background image is missing"))
+        assertFalse(container.exportManager.isRunning)
         container.exportManager.dismiss()
+        assertEquals(ExportStatus.Idle, container.exportManager.status.value)
     }
 
-    private suspend fun awaitFinished(): ExportStatus = withTimeout(60_000) {
-        container.exportManager.status.first { it is ExportStatus.Succeeded || it is ExportStatus.Failed || it is ExportStatus.Cancelled }
+    private suspend fun awaitFinished(projectId: String): ExportStatus = withTimeout(60_000) {
+        container.exportManager.status.first {
+            when (it) {
+                is ExportStatus.Succeeded -> it.projectId == projectId
+                is ExportStatus.Failed -> it.projectId == projectId
+                is ExportStatus.Cancelled -> it.projectId == projectId
+                else -> false
+            }
+        }
+    }
+
+    private fun assertNumberedPngs(project: Project, status: ExportStatus) {
+        assertTrue("export failed: $status", status is ExportStatus.Succeeded)
+        status as ExportStatus.Succeeded
+        assertEquals(ExportTarget.SHARE_IMAGES, status.target)
+        assertEquals(project.cards.size, status.shareUris.size)
+        assertEquals((1..project.cards.size).map { "%03d.png".format(it) }, status.shareUris.map { it.lastPathSegment })
+        val aspect = project.aspectRatio
+        status.shareUris.forEach { uri ->
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            checkNotNull(context.contentResolver.openInputStream(uri)).use { BitmapFactory.decodeStream(it, null, opts) }
+            assertEquals("${uri.lastPathSegment} width for $aspect", aspect.widthPx, opts.outWidth)
+            assertEquals("${uri.lastPathSegment} height for $aspect", aspect.heightPx, opts.outHeight)
+            assertEquals("image/png", opts.outMimeType)
+        }
     }
 
     private fun meanAbsDiff(a: Bitmap, b: Bitmap): Double {
