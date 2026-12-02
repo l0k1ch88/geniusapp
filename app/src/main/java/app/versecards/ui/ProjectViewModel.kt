@@ -153,7 +153,7 @@ class ProjectViewModel(private val projectId: String, private val container: App
         val texts = CardGenerator.generate(p.lyrics, p.splitSettings)
         val replacing = p.cards.isNotEmpty()
         edit(if (replacing) "regenerate cards" else null) {
-            it.copy(cards = ops.fromLines(texts), generatedSignature = it.currentSignature, cardsEditedSinceGeneration = false)
+            it.copy(cards = ops.fromLines(texts), generatedSignature = it.currentSignature, cardsEditedSinceGeneration = false, video = it.video.copy(cardTimings = emptyMap()))
         }
         message("Created ${texts.size} cards", undoable = replacing)
         return true
@@ -298,7 +298,7 @@ class ProjectViewModel(private val projectId: String, private val container: App
             p.copy(
                 globalStyle = CardStyle.BAND_PRESET.copy(fontFamily = p.globalStyle.fontFamily),
                 aspectRatio = AspectRatio.SQUARE_1_1,
-                splitSettings = p.splitSettings.copy(linesPerCard = 1),
+                splitSettings = p.splitSettings.copy(mode = SplitMode.LINES, linesPerCard = 1),
                 video = p.video.copy(layout = VideoLayout.SQUARE_IN_VERTICAL),
             )
         }
@@ -316,8 +316,7 @@ class ProjectViewModel(private val projectId: String, private val container: App
      */
     fun addCardFromSelection(selected: String, selectionStart: Int): String? {
         val p = current() ?: return null
-        val lines = app.versecards.lyrics.LyricsParser.normalizeLineEndings(selected).split('
-')
+        val lines = app.versecards.lyrics.LyricsParser.normalizeLineEndings(selected).split('\n')
             .map(app.versecards.lyrics.LyricsParser::cleanLine).filter { it.isNotEmpty() }
         if (lines.isEmpty()) {
             message("Select some lyrics first.")
@@ -345,6 +344,7 @@ class ProjectViewModel(private val projectId: String, private val container: App
                             audioFileName = a.fileName,
                             audioDisplayName = a.displayName,
                             audioDurationMs = a.durationMs,
+                            cardTimings = emptyMap(),
                             startMs = 0L,
                             endMs = minOf(a.durationMs, DEFAULT_EXCERPT_MS),
                         ))
@@ -355,7 +355,7 @@ class ProjectViewModel(private val projectId: String, private val container: App
         }
     }
 
-    fun removeAudio() = edit("remove song") { it.copy(video = it.video.copy(audioFileName = null, audioDisplayName = null, audioDurationMs = 0L, endMs = null)) }
+    fun removeAudio() = edit("remove song") { it.copy(video = it.video.copy(audioFileName = null, audioDisplayName = null, audioDurationMs = 0L, startMs = 0L, endMs = null, cardTimings = emptyMap())) }
 
     fun audioFile(): java.io.File? = current()?.video?.audioFileName?.let { container.audio.fileFor(it) }?.takeIf { it.isFile }
 

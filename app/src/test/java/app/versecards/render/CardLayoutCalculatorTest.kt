@@ -38,6 +38,15 @@ class CardLayoutCalculatorTest {
         guides: GuideSettings? = null,
     ) = CardLayoutCalculator.calculate(text, style, aspect, label, guides, measurer)
 
+    @Test fun bandReservesBottomAndSuppressesClassicLabel() {
+        val band = calc(style = CardStyle.BAND_PRESET.copy(showLabel = true), label = "Song")
+        assertNull(band.labelBox)
+        assertTrue(band.lyricsArea.bottom < band.bandBox!!.top)
+        val classic = calc(style = plain.copy(showLabel = true), label = "Song")
+        assertNull(classic.bandBox)
+        assertNotNull(classic.labelBox)
+    }
+
     @Test fun shortTextFits() {
         val l = calc()
         assertFalse(l.overflow)

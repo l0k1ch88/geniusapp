@@ -29,6 +29,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -165,6 +166,9 @@ fun DesignTab(project: Project, vm: ProjectViewModel) {
                 OutlinedButton(onClick = vm::fitTextAreaToGuides, modifier = Modifier.padding(top = 4.dp)) { Text("Fit text area inside guides") }
 
                 SectionHeader("Project style")
+                OutlinedButton(onClick = vm::applyBandPreset, modifier = Modifier.fillMaxWidth()) { Text("Apply band look") }
+                OutlinedTextField(value = project.bandTag, onValueChange = vm::setBandTag, label = { Text("Band tag (optional)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                OutlinedTextField(value = project.watermark, onValueChange = vm::setWatermark, label = { Text("Watermark (optional)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                 Text(
                     "Applies to every card except cards with their own custom style (marked with a tune icon in the list).",
                     style = MaterialTheme.typography.bodySmall,

@@ -304,7 +304,7 @@ private fun StatusPanel(
     }
 }
 
-private fun share(context: android.content.Context, uris: List<Uri>, mime: String) {
+internal fun share(context: android.content.Context, uris: List<Uri>, mime: String) {
     if (uris.isEmpty()) return
     val intent = if (uris.size == 1) {
         Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris.first())
@@ -317,7 +317,7 @@ private fun share(context: android.content.Context, uris: List<Uri>, mime: Strin
         }
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
-    context.startActivity(Intent.createChooser(intent, "Share lyric cards"))
+    context.startActivity(Intent.createChooser(intent, if (mime == "video/mp4") "Share lyric video" else "Share lyric cards"))
 }
 
 private fun displayName(context: android.content.Context, uri: Uri): String? = try {

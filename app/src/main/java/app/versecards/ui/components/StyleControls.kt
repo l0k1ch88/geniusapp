@@ -7,6 +7,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import app.versecards.model.CardStyle
+import app.versecards.model.CardTemplate
 import app.versecards.model.FontFamilyOption
 import app.versecards.model.FontWeightOption
 import app.versecards.model.LabelPosition
@@ -21,6 +22,11 @@ private fun pct(v: Float) = "${(v * 100).roundToInt()}%"
 @Composable
 fun StyleControls(style: CardStyle, onChange: (CardStyle) -> Unit, modifier: Modifier = Modifier) {
     Column(modifier.fillMaxWidth()) {
+        SegmentedRow(CardTemplate.entries, style.template, { if (it == CardTemplate.CLASSIC) "Classic" else "Band" }, { onChange(style.copy(template = it)) }, title = "Card layout")
+        if (style.template == CardTemplate.BAND) {
+            ColorRow("Band colour", style.bandColor, { onChange(style.copy(bandColor = it)) })
+            ColorRow("Band text colour", style.bandTextColor, { onChange(style.copy(bandTextColor = it)) })
+        }
         SectionHeader("Text")
         SliderRow("Font size", style.fontSizePx, CardStyle.MIN_FONT_SIZE..CardStyle.MAX_FONT_SIZE, "${style.fontSizePx.roundToInt()} px",
             { onChange(style.copy(fontSizePx = it.roundToInt().toFloat())) })

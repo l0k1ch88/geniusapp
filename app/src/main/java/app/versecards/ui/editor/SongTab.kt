@@ -108,6 +108,11 @@ fun SongTab(project: Project, vm: ProjectViewModel, onGenerated: () -> Unit, onE
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             modifier = Modifier.fillMaxWidth().testTag("lyrics"),
         )
+        OutlinedButton(
+            onClick = { vm.addCardFromSelection(lyrics.text.substring(lyrics.selection.min, lyrics.selection.max), lyrics.selection.min) },
+            enabled = !lyrics.selection.collapsed,
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text("Make card from selection") }
         TextButton(onClick = { showImportInfo = true }) {
             Icon(Icons.Filled.CloudDownload, contentDescription = null)
             Spacer(Modifier.padding(4.dp))
@@ -181,6 +186,7 @@ fun SongTab(project: Project, vm: ProjectViewModel, onGenerated: () -> Unit, onE
                 append("This replaces all ${project.cards.size} current cards with $previewCount new cards made from the lyrics.")
                 if (project.cardsEditedSinceGeneration) append(" Your manual card edits will be lost.")
                 if (project.cards.any { it.styleOverride != null }) append(" Card-specific styles will be removed.")
+                if (project.video.cardTimings.isNotEmpty()) append(" Video timings will be cleared.")
                 append(" You can undo this right afterwards.")
             },
             confirmLabel = "Replace cards",

@@ -82,7 +82,7 @@ class VideoFrameComposer(
         if (si < 0) return "empty"
         val seg = timeline.segments[si]
         val fade = transitionProgress(si, timeMs)
-        val frameStep = timeMs * settings.fps / 1000
+        val frameStep = timeMs
         return when {
             settings.slowZoom -> "z$si:$frameStep"
             fade != null -> "f$si:$frameStep"
@@ -141,6 +141,6 @@ class VideoFrameComposer(
 
     companion object {
         private const val MAX_CACHED = 3
-        const val SLOW_ZOOM_AMOUNT = 0.06f
+        const val SLOW_ZOOM_AMOUNT = 0.08f
     }
 }

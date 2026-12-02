@@ -10,6 +10,11 @@ import kotlin.math.max
  */
 data class TimelineSegment(val cardIndex: Int, val startMs: Long, val endMs: Long) {
     val durationMs: Long get() = endMs - startMs
+
+    fun containsVideoFrame(fps: Int): Boolean {
+        val firstFrame = (startMs * fps + 999) / 1000
+        return firstFrame * 1000 / fps < endMs
+    }
 }
 
 data class Timeline(
@@ -88,15 +93,15 @@ object VideoTimeline {
     fun build(cards: List<Card>, settings: VideoSettings): Timeline {
         val (times, outOfOrder) = resolveCardTimes(cards, settings)
         if (times.isEmpty()) return Timeline(emptyList(), 0L, settings.startMs, emptyList())
-        val songStart = minOf(settings.startMs, times.first())
+        val songStart = settings.startMs
         val songEnd = settings.endMs
             ?: if (settings.audioFileName != null && settings.audioDurationMs > 0) settings.audioDurationMs
             else times.last() + settings.defaultCardMs
-        val end = max(songEnd, songStart + MIN_CARD_MS)
+        val end = max(songEnd, songStart)
         val segments = mutableListOf<TimelineSegment>()
-        if (times.first() > songStart) segments += TimelineSegment(-1, 0L, times.first() - songStart)
+        if (times.first() > songStart) segments += TimelineSegment(-1, 0L, minOf(times.first(), end) - songStart)
         for (i in times.indices) {
-            val s = times[i] - songStart
+            val s = (times[i] - songStart).coerceAtLeast(0)
             val e = (if (i + 1 < times.size) times[i + 1] else end) - songStart
             if (s >= end - songStart) break // card starts after the excerpt ends
             segments += TimelineSegment(i, s, minOf(e, end - songStart))

@@ -36,6 +36,8 @@ class AppContainer(context: Context) {
             // Remove background images that no saved project references any more.
             val referenced = repository.projects.value.mapNotNull { (it.background as? Background.Image)?.fileName }.toSet()
             launch(Dispatchers.IO) { images.deleteUnreferenced(referenced) }
+            val referencedAudio = repository.projects.value.mapNotNull { it.video.audioFileName }.toSet()
+            launch(Dispatchers.IO) { audio.deleteUnreferenced(referencedAudio) }
         }
     }
 }

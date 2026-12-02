@@ -1,14 +1,52 @@
 # Handoff: Verse Cards (lyric cards → lyric video)
 
-_Last updated: 2026-12-01, handed over to Codex. Update the status table whenever a step lands._
+Updated 2026-12-02. Version 1.1.0 is finished and verified on branch `claude/lyric-video-1.1.0`
+(worktree `D:\GeniusApp\.claude\worktrees\codex-handoff-prompt-10700a`). Next work is on the agent task board.
+
+## Status
+
+| Area | Status |
+|---|---|
+| Feature | Band preset, card from a lyric selection with undo, audio import, LRC import, excerpt handles, tap sync, preview, H.264/AAC export, gallery save and share. App version 1.1.0 (code 2). |
+| Fixes on 2026-12-02 | Each video render gets its own share-cache directory (`VideoShareCache`, 24 h retention), so earlier share links keep working when file names match. Only a failed or cancelled render is cleaned up. The song excerpt is cut at the exact sample (`DurationLimitAudioProcessor`); Media3 clipping used to overrun by about 100 ms. Codex reviewed the cache fix and its three P2 findings were fixed. |
+| Verification | 151 JVM tests, 10 instrumented tests, lint 0 errors / 10 warnings, UI QA and exported-MP4 checks on emulator-5554. Details: [docs/VERIFICATION.md](docs/VERIFICATION.md). Evidence: `build/qa-1.1.0/` in the worktree. |
+| APK | `dist/VerseCards-1.1.0-debug.apk` in the worktree, SHA-256 `8CDB43C8559A3C128C34DF7011560F28B3E57727EBB9556CAEF9FEE7B99EED89`. |
+| Not on main yet | `main` has the agent workflow (board, gate, loops, merge bot) but not 1.1.0. Board task **T-002** is the gate: land 1.1.0 on `main` through a PR, then `board set T-002 merged --by human`. `D:\GeniusApp` still holds an uncommitted duplicate of the 1.1.0 work on `feature/lyric-video`; discard it there once this branch is merged. |
+
+## Task board (2026-12-02)
+
+Specs are in `docs/tasks/`. They reach `main` with the 1.1.0 PR, which is what agents read.
+
+| Task | Agent | Depends on | What |
+|---|---|---|---|
+| T-001 | codex | - | Pilot: CardAnalyzer unit tests. PR #3 open, waiting for a human. |
+| R-T-001 | claude | - | AI review of PR #3. `needs_human`: the review runner could not start Claude ("native binary not installed"). |
+| T-002 | human | - | Land 1.1.0 on main (held as `needs_human`, never claimed by agents). |
+| T-003 | codex | T-002 | Export managers: fix the race between "finished" and the next export (flaky PNG share test). |
+| T-004 | codex | T-002 | JVM tests for `ProjectSession` (autosave debounce, undo, save errors). |
+| T-005 | claude | T-002 | Instrumented tests for `VideoFrameComposer` layout and timing. |
+| T-006 | codex | T-002, T-003 | Clear the 10 lint warnings. |
+
+T-003, T-004 and T-005 own disjoint files and can run in parallel. T-003 and T-005 both use emulator-5554: run their
+instrumented checks one at a time, and only with `am instrument` (`connectedDebugAndroidTest` wipes the app's data).
+
+### Emulator QA fixture
+
+- **Emulator Excerpt QA** project: six one-line Band cards, tapped timings, gradient, band tag, watermark, and the
+  32 s synthetic WAV `verse-excerpt.wav` (440 Hz section), excerpt 2.92–27.82 s.
+- Reinstalling the app can wipe its data. Backups of the project JSON are in `build/qa-1.1.0/backup/`; restore them
+  with `adb push` to `/data/local/tmp`, then `run-as app.versecards cp` into `files/projects` and `files/audio`
+  (in Git Bash set `MSYS_NO_PATHCONV=1`, or device paths get rewritten).
+- `build/qa-1.1.0/check_export.py` checks a pulled export (`verse-excerpt.mp4` + `project.json`) with ffprobe and
+  writes `export-contact.png`.
 
 ## Goal
 
 The user posts lyric videos on TikTok (https://www.tiktok.com/@l0k1.music). Today they use the Genius app's "Lyrics Card" generator, which makes **one square card at a time**. They then assemble the cards into a video in a separate editor. This app makes that faster:
 
 1. Paste lyrics → split them into many cards at once (**done, v1.0.0**).
-2. Style the cards like the Genius look, but original (**in progress: Band template**).
-3. Combine the cards with the song into a music video, with timing synced to the audio (**in progress**).
+2. Style the cards with the original Band template.
+3. Combine the cards with a song excerpt and sync the card timing to the audio.
 
 ## Where things are
 
@@ -23,17 +61,17 @@ The user posts lyric videos on TikTok (https://www.tiktok.com/@l0k1.music). Toda
 ## Build and test commands (PowerShell)
 
 ```powershell
-$env:JAVA_HOME='C:\Program Files\Java\jdk-17'; $env:GRADLE_USER_HOME='D:\Android\gradle-home'; $env:ANDROID_HOME='D:\Android\Sdk'
-.\gradlew.bat assembleDebug testDebugUnitTest lintDebug
-# Emulator tests. A real phone (28311FDH200F5M) is often plugged in: ALWAYS pin the emulator.
-$env:ANDROID_SERIAL='emulator-5554'; .\gradlew.bat connectedDebugAndroidTest
+$env:JAVA_HOME = 'C:\Program Files\Java\jdk-17'
+$env:GRADLE_USER_HOME = 'D:\Android\gradle-home'
+$env:ANDROID_HOME = 'D:\Android\Sdk'
+$env:ANDROID_SERIAL = 'emulator-5554'
+.\gradlew.bat assembleDebug testDebugUnitTest lintDebug assembleDebugAndroidTest --offline --console=plain
 ```
 
-- Boot the emulator: `$env:ANDROID_AVD_HOME='D:\Android\avd'; D:\Android\Sdk\emulator\emulator.exe -avd verse_api37 -no-snapshot-save -no-boot-anim`
+- If emulator-5554 needs booting, use AVD verse_api37 from D:\Android\avd on port 5554.
 - SDK packages: `D:\Android\Sdk\cmdline-tools\latest\bin\android.exe --no-metrics --sdk=D:\Android\Sdk sdk install platforms/android-37.2`. Package names use `/`; the old `sdkmanager` wrapper breaks on `;`.
-- Push: `git -c credential.helper= -c "credential.helper=!gh auth git-credential" push`. The default credential manager hangs waiting for a GUI.
-- UI driving and QA: `agent-device ... --serial emulator-5554` (dogfood skill).
-- Note: `connectedDebugAndroidTest` uninstalls the app afterwards, which wipes its data.
+- Use agent-device with --serial emulator-5554 for app installation and UI QA. Request sandbox approval where Gradle, ADB or Git needs it.
+- Run the instrumentation runner through serial-pinned ADB to preserve the existing QA project. connectedDebugAndroidTest can uninstall the app afterward.
 
 ## Architecture (v1.0.0)
 
@@ -70,7 +108,7 @@ Spec consequences:
 - Default transition **Cut** (crossfade optional). Audio **excerpt start/end** is required in the UI.
 - The Band preset also sets **1 line per card**.
 
-## The three features approved (in progress)
+## Approved feature scope
 
 ### 1. Band template
 - Add `template: CardTemplate { CLASSIC, BAND }` to `CardStyle`, and `bandTag: String` (optional right-hand text) to `Project`.
@@ -112,27 +150,6 @@ Spec consequences:
 - **Tests:**
   - Unit: timeline, LRC, spacing, selection insert, band layout.
   - Instrumented: render a 3-card silent MP4 and check its size and duration with `MediaExtractor`; render with a generated WAV and check the output has an audio track.
-
-## Status (branch `feature/lyric-video`)
-
-> **The branch does not compile yet.** `VideoExportManager.kt` and `AppContainer.kt` reference four engine classes that don't exist: `H264VideoEncoder`, `VideoEncodingException`, `AudioMuxer`, `VideoSaver`, plus `data/AudioStore`. Their exact APIs are in `CODEX_PROMPT.md`, task 1. `main` (v1.0.0) is untouched and builds.
-
-| Step | Status |
-|---|---|
-| v1.0.0 cards app, tests, release | ✅ done (`main`) |
-| Investigate the Genius generator (screen recording) | ✅ done |
-| Study the user's TikTok format | ✅ done |
-| Model: band, watermark, `VideoSettings`, `Project.video` | ✅ written, not compiled |
-| Band template: layout and renderer (band, tag, watermark, bg/fg split) | ✅ written, not compiled or tested |
-| Card from selection: ViewModel and `SelectionPlacement` | ✅ written; **UI button not added** |
-| Video: `VideoTimeline`, `LrcParser`, `VideoFrameSource`, `VideoFrameComposer`, `VideoExportManager`, ViewModel actions, DI, FileProvider path | ✅ written, not compiled |
-| Video engine: `H264VideoEncoder`, `AudioMuxer`, `VideoSaver`, `AudioStore` | ⬜ **not started** (the implementer was stopped before writing any file) |
-| UI: Design (band preset, tag, watermark, template switch), Song (selection button), Video tab, Tap-sync screen, Preview screen, nav routes | ⬜ not started |
-| Clearing timings on regenerate; cleanup of unused audio | ⬜ not started |
-| Unit tests for timeline, LRC, selection, band; instrumented engine tests | ⬜ not started |
-| Emulator verification, docs, version 1.1.0, release | ⬜ not started |
-
-**Next agent:** follow `CODEX_PROMPT.md`.
 
 ## Gotchas learned
 
