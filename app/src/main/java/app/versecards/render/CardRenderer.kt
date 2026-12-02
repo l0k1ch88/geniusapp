@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.text.TextPaint
 import android.text.TextUtils
+import androidx.core.graphics.withTranslation
 import app.versecards.model.Background
 import app.versecards.model.Card
 import app.versecards.model.CardStyle
@@ -127,10 +128,9 @@ class CardRenderer(private val backgroundPainter: BackgroundPainter = Background
             .setLineSpacing(0f, 1.1f)
             .setIncludePad(false)
             .build()
-        canvas.save()
-        canvas.translate(band.left + inset, centerY - metaLayout.height / 2f)
-        metaLayout.draw(canvas)
-        canvas.restore()
+        canvas.withTranslation(band.left + inset, centerY - metaLayout.height / 2f) {
+            metaLayout.draw(this)
+        }
     }
 
     private fun drawText(canvas: Canvas, text: String, style: CardStyle, layout: CardLayout) {
@@ -165,10 +165,9 @@ class CardRenderer(private val backgroundPainter: BackgroundPainter = Background
             TextEffect.NONE, TextEffect.SHADOW -> Unit
         }
 
-        canvas.save()
-        canvas.translate(textLeft, textTop)
-        staticLayout.draw(canvas)
-        canvas.restore()
+        canvas.withTranslation(textLeft, textTop) {
+            staticLayout.draw(this)
+        }
     }
 
     /**

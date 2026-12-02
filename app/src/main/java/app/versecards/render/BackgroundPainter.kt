@@ -7,6 +7,7 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
+import androidx.core.graphics.createBitmap
 import app.versecards.model.Background
 import kotlin.math.cos
 import kotlin.math.max
@@ -83,7 +84,7 @@ class BackgroundPainter {
         synchronized(this) {
             if (cachedSource === bitmap && key == cachedKey) cachedBlur?.let { if (!it.isRecycled) return it }
         }
-        val work = Bitmap.createBitmap(ww, wh, Bitmap.Config.ARGB_8888)
+        val work = createBitmap(ww, wh, Bitmap.Config.ARGB_8888)
         Canvas(work).drawBitmap(bitmap, src, Rect(0, 0, ww, wh), bitmapPaint)
         BoxBlur.blur(work, radius)
         synchronized(this) {
