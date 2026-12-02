@@ -1,6 +1,6 @@
 # Plan: LRCLIB import, automatic card sync, cross-tab playback and beat cuts (target 1.2.0)
 
-Status: **D1–D3 accepted (2026-12-02). Specs written: [T-007](../tasks/T-007.md) to [T-022](../tasks/T-022.md).**
+Status: **D1–D3 accepted (2026-12-02). Specs written: [T-007](../tasks/T-007.md) to [T-023](../tasks/T-023.md).**
 D4 and D5 decided 2026-12-02 (Oracle Cloud Ampere A1, CPU-only, DuckDNS + Caddy; User-Agent with the TikTok link). Written against `main` at `9f68049`. No app code has changed yet.
 
 ## 1. What changes for the user
@@ -291,7 +291,8 @@ cancels the old one. Its status is `StateFlow<Map<String, SyncState>>`.
     skipping label entries; a card that starts with a shown label takes its first real line.
 - **Cards were edited:** take each card's first non-label line and greedily find the next lyric line with
   similarity ≥ 0.85 (a card made from a selection matches by prefix or contains). The span covers that card's
-  matched lines.
+  matched lines. T-009 ships the greedy, prefix-only version; T-023 replaces it with a monotonic assignment
+  over all cards and adds "contains", so one misplaced card can't take the later cards down with it.
 - **Card time** = `lineTimes[firstLine] − syncLeadMs`, clamped to ≥ 0. Untimed cards are left out of the map, and
   `VideoTimeline` interpolates them.
 - **Regenerating:** `generateCards()` re-maps a valid cached LRC, so changing the split mode keeps the cards
@@ -438,13 +439,15 @@ at a time.
 | 5 | [T-019](../tasks/T-019.md) | claude | T-018 | Video tab: sync, lead, beat controls, row highlight. |
 | 5 | [T-020](../tasks/T-020.md) | claude | T-018 | Song and Export tab playback highlight, sync status, timing sheet. |
 | 6 | [T-021](../tasks/T-021.md) | claude | T-019 | Optional beat pulse in `VideoFrameComposer`. |
+| 3+ | [T-023](../tasks/T-023.md) | claude | T-009 | Edited-card matching: monotonic assignment, "contains" (review of #15). |
 | 6 | [T-022](../tasks/T-022.md) | human + claude | T-019, T-020, T-014 | QA on emulator-5554, README, VERIFICATION, HANDOFF, release. |
 
 What can run together:
 - Phase 1: T-008, T-009 and T-011 run in parallel, plus T-010 once T-007 is done.
 - Phase 2: T-012, T-015 and T-017 run in parallel (all need T-010).
 - Phase 2b: T-013 (needs T-012's `HttpTransport`). T-014 runs outside the repo.
-- Then T-016, then T-018.
+- Then T-016, then T-018. T-023 can run any time after T-009 is merged (it owns only `CardTimingMapper`,
+  `TextMatch` and their tests).
 - Then T-019 and T-020 in parallel (disjoint files).
 - Then T-021 and T-022.
 
