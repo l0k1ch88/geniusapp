@@ -4,6 +4,26 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
+val BACKSLASH = 0x5C
+val QUOTE = 0x22
+
+/** Quotes [value] as a Java string literal for buildConfigField. */
+fun javaStringLiteral(value: String): String = buildString {
+    append(Char(QUOTE))
+    for (c in value) {
+        // javac turns unicode escapes into characters before it reads the literal, so backslash and quote
+        // get a plain backslash escape and control characters an octal escape; non-ASCII becomes a unicode escape.
+        val bs = Char(BACKSLASH)
+        when {
+            c.code == BACKSLASH || c.code == QUOTE -> append(bs).append(c)
+            c.code < 0x20 || c.code == 0x7F -> append(bs).append("%03o".format(c.code))
+            c.code > 0x7F -> append(bs).append("u%04x".format(c.code))
+            else -> append(c)
+        }
+    }
+    append('"')
+}
+
 android {
     namespace = "app.versecards"
     // Compose 1.13 (BOM 2026.11.01) requires compiling against API 37.1 or newer.
@@ -15,9 +35,19 @@ android {
         applicationId = "app.versecards"
         minSdk = 29
         targetSdk = 37
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.2.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        // Alignment server base URL (HTTPS). Empty hides tier-2 alignment. Set with -Pversecards.alignUrl=...
+        val alignUrl = providers.gradleProperty("versecards.alignUrl").orElse("").get()
+        buildConfigField("String", "ALIGN_BASE_URL", javaStringLiteral(alignUrl))
+        // User-Agent sent to LRCLIB (decision D5, T-007).
+        buildConfigField(
+            "String",
+            "LRCLIB_USER_AGENT",
+            javaStringLiteral("VerseCards/$versionName (+https://www.tiktok.com/@l0k1.music)"),
+        )
     }
 
     buildTypes {
@@ -34,6 +64,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     testOptions {
