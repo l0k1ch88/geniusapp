@@ -159,4 +159,34 @@ class CardGeneratorTest {
             assertEquals("n=$n labels=$labels text=$text", expected, actual)
         }
     }
+
+    @Test fun generateWithSourceLines_matchesGenerate_forAllModes() {
+        val text = "[Intro]\n[Verse]\nЗнову $family\nla\nla\n\n[Chorus]\n$flag\n[Outro]"
+        for (mode in SplitMode.entries) for (labels in listOf(false, true)) {
+            val settings = SplitSettings(mode, includeSectionLabels = labels, manualBreaks = listOf(0, 2, 4))
+            assertEquals(
+                "mode=$mode labels=$labels",
+                CardGenerator.generate(text, settings),
+                CardGenerator.generateWithSourceLines(text, settings).map { it.lines },
+            )
+        }
+    }
+
+    @Test fun generateWithSourceLines_manualWithLabels_skipsLabelIndices() {
+        val text = "[Intro]\n[Verse]\na\nb\n[Chorus]\nc\n[Outro]"
+        val settings = SplitSettings(
+            mode = SplitMode.MANUAL,
+            includeSectionLabels = true,
+            manualBreaks = listOf(0, 2, 5),
+        )
+        assertEquals(
+            listOf(
+                GeneratedCard(listOf("[Intro]"), 0, 0),
+                GeneratedCard(listOf("[Verse]", "a"), 0, 0),
+                GeneratedCard(listOf("b", "[Chorus]", "c"), 1, 2),
+                GeneratedCard(listOf("[Outro]"), -1, -1),
+            ),
+            CardGenerator.generateWithSourceLines(text, settings),
+        )
+    }
 }
