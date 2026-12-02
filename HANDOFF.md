@@ -46,6 +46,26 @@ copies are refreshed.
 - `build/qa-1.1.0/check_export.py` checks a pulled export (`verse-excerpt.mp4` + `project.json`) with ffprobe and
   writes `export-contact.png`.
 
+## Next feature: LRCLIB import, automatic card sync, cross-tab playback, beat cuts (target 1.2.0)
+
+Plan: [docs/plans/lrclib-import-and-auto-sync.md](docs/plans/lrclib-import-and-auto-sync.md). Specs:
+`docs/tasks/T-007.md` to `T-022.md` (each has its `board add` command in a comment at the bottom).
+- **Decisions D1–D3 accepted on 2026-12-02:** LRCLIB as a lyrics source, the `INTERNET` permission, and uploading
+  a song to the alignment server after a confirmation.
+- **T-007 (human) comes first:** apply them to AGENTS.md §1, and decide D5 (User-Agent). D4 is decided: Oracle Cloud
+  Ampere A1, CPU-only, HTTPS via DuckDNS + Caddy (T-014).
+- Order:
+  1. T-008, T-009, T-011 and T-010 (contract) run in parallel.
+  2. Then T-012, T-015 and T-017, then T-013. The alignment server, T-014, lives outside this repo.
+  3. Then T-016, then T-018 (import + wiring).
+  4. Then T-019 (Video tab) and T-020 (Song/Export tabs) in parallel.
+  5. Then T-021 (optional beat pulse) and T-022 (QA + docs).
+- Design rules:
+  - Automatic sync only writes `VideoSettings.cardTimings`.
+  - Beat snapping is derived inside `VideoTimeline.build`, so the preview, the play bar and the MP4 agree.
+  - One `PlaybackController` in `ProjectEditorScreen` serves the Song, Video and Export tabs.
+- Add specs to the board only after they're merged to `main` (agents read specs from main).
+
 ## Goal
 
 The user posts lyric videos on TikTok (https://www.tiktok.com/@l0k1.music). Today they use the Genius app's "Lyrics Card" generator, which makes **one square card at a time**. They then assemble the cards into a video in a separate editor. This app makes that faster:
