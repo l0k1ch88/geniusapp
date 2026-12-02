@@ -3,6 +3,8 @@ package app.versecards.lyrics
 import app.versecards.model.SplitMode
 import app.versecards.model.SplitSettings
 
+data class GeneratedCard(val lines: List<String>, val firstLyricLine: Int, val lastLyricLine: Int)
+
 /**
  * Splits lyrics into ordered card texts (each card is a list of lyric lines).
  *
@@ -17,21 +19,42 @@ import app.versecards.model.SplitSettings
  */
 object CardGenerator {
 
-    fun generate(lyrics: String, settings: SplitSettings): List<List<String>> {
+    fun generate(lyrics: String, settings: SplitSettings): List<List<String>> =
+        generate(LyricsParser.parse(lyrics), settings)
+
+    /** Returns the generated texts with inclusive indices into the lyrics with section labels removed. */
+    fun generateWithSourceLines(lyrics: String, settings: SplitSettings): List<GeneratedCard> {
         val stanzas = LyricsParser.parse(lyrics)
-        return when (settings.mode) {
-            SplitMode.LINES -> byLines(stanzas, settings)
-            SplitMode.STANZA -> byStanza(stanzas, settings.includeSectionLabels)
-            SplitMode.MANUAL -> manual(flattenLines(lyrics, settings.includeSectionLabels), settings.manualBreaks)
+        val lyricLineCount = stanzas.sumOf { it.lines.size }
+        var nextLyricLine = 0
+        return generate(stanzas, settings).map { lines ->
+            val first = nextLyricLine
+            nextLyricLine += lines.count { !LyricsParser.isSectionLabel(it) }
+            if (first == nextLyricLine) {
+                val index = if (first < lyricLineCount) first else -1
+                GeneratedCard(lines, index, index)
+            } else {
+                GeneratedCard(lines, first, nextLyricLine - 1)
+            }
         }
     }
+
+    private fun generate(stanzas: List<Stanza>, settings: SplitSettings): List<List<String>> =
+        when (settings.mode) {
+            SplitMode.LINES -> byLines(stanzas, settings)
+            SplitMode.STANZA -> byStanza(stanzas, settings.includeSectionLabels)
+            SplitMode.MANUAL -> manual(flattenLines(stanzas, settings.includeSectionLabels), settings.manualBreaks)
+        }
 
     /** True when the lyrics contain at least one lyric line (labels alone do not count). */
     fun hasLyricLines(lyrics: String): Boolean = LyricsParser.parse(lyrics).any { it.lines.isNotEmpty() }
 
     /** Lines in playback order as used by MANUAL mode (labels included as lines when enabled). */
     fun flattenLines(lyrics: String, includeLabels: Boolean): List<String> =
-        LyricsParser.parse(lyrics).flatMap { stanza ->
+        flattenLines(LyricsParser.parse(lyrics), includeLabels)
+
+    private fun flattenLines(stanzas: List<Stanza>, includeLabels: Boolean): List<String> =
+        stanzas.flatMap { stanza ->
             if (includeLabels && stanza.label != null) listOf(stanza.label) + stanza.lines else stanza.lines
         }
 
