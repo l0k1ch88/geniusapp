@@ -99,7 +99,8 @@ Use the Graphify tools before grep or opening files at random:
    ## Verification        each command you ran and its result (pass/fail, counts)
    ## For the reviewer    risks, assumptions, anything you were unsure about
    ```
-   `done` means the gate and the task's `accept` command both passed in this session. Otherwise `blocked`.
+   `done` means the task's `accept` command passed and so did the gate (or, when your sandbox cannot start Git Bash,
+   the section 2 fallback). Use `blocked` only for what a human must decide: a path you do not own, a wrong spec.
 
 ## 7. Subagents
 - Use subagents only when the parent task has clearly separable parts on disjoint files, or for read-only lookups.
