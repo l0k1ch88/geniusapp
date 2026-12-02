@@ -64,6 +64,7 @@ if [[ $MODE != main && $BRANCH == agent/* ]]; then
 fi
 
 G=./gradlew; [[ -x $G ]] || G="sh ./gradlew"
+RUN_INSTR=0
 case $MODE in
   fast) TASKS=("test${VARIANT}UnitTest" "lint${VARIANT}") ;;
   *)    TASKS=("assemble${VARIANT}" "test${VARIANT}UnitTest" "lint${VARIANT}") ;;
@@ -74,7 +75,7 @@ if [[ $INSTR == yes ]] || { [[ $INSTR == auto ]] && grep -qE "$INSTR_PATHS" <<< 
   [[ -n ${ANDROID_HOME:-} && -x $ANDROID_HOME/platform-tools/adb ]] && ADB=$ANDROID_HOME/platform-tools/adb
   state=$("$ADB" -s "${ANDROID_SERIAL:-emulator-5554}" get-state 2>/dev/null | tr -d '\r')
   if [[ $state == device ]]; then
-    TASKS+=("$INSTR_TASK")
+    RUN_INSTR=1
   elif [[ $INSTR == yes ]]; then
     fail "instrumented tests requested but ${ANDROID_SERIAL:-emulator-5554} is not connected"
   else
@@ -82,6 +83,12 @@ if [[ $INSTR == yes ]] || { [[ $INSTR == auto ]] && grep -qE "$INSTR_PATHS" <<< 
   fi
 fi
 
-echo "gate: mode=$MODE branch=$BRANCH base=${BASE:0:9} changed=$(grep -c . <<< "$CHANGED") tasks=${TASKS[*]}"
+echo "gate: mode=$MODE branch=$BRANCH base=${BASE:0:9} changed=$(grep -c . <<< "$CHANGED") tasks=${TASKS[*]}$( (( RUN_INSTR )) && echo " +$INSTR_TASK")"
 $G "${TASKS[@]}" --continue --console=plain || fail "gradle ${TASKS[*]}"
+if (( RUN_INSTR )); then
+  # The emulator is shared with the agents: hold its lock (main's copy of the script, like env.sh above).
+  _lock=$(mktemp) && git show origin/main:scripts/agents/with-emulator.sh > "$_lock" 2>/dev/null     || fail "scripts/agents/with-emulator.sh is missing on origin/main"
+  EMU_LOCK_WHO="gate:$BRANCH" bash "$_lock" $G "$INSTR_TASK" --console=plain; rc=$?; rm -f "$_lock"
+  (( rc == 0 )) || fail "$INSTR_TASK (exit $rc; 75 = emulator busy, 69 = emulator not connected)"
+fi
 echo "GATE PASS"

@@ -4,11 +4,13 @@
 set -euo pipefail
 ROOT=$(git rev-parse --show-toplevel); cd "$ROOT"
 source scripts/agents/common.sh
-WT_ROOT=${WT_ROOT:-$(dirname "$ROOT")/$(basename "$ROOT")-wt}
+# Agent worktrees sit next to the MAIN checkout (the one that owns .git), even when this runs from a linked worktree.
+MAIN_CHECKOUT=$(dirname "$COMMON")
+WT_ROOT=${WT_ROOT:-$(dirname "$MAIN_CHECKOUT")/$(basename "$MAIN_CHECKOUT")-wt}
 COPY_FILES=${COPY_FILES:-"local.properties"}   # untracked files every worktree needs
 
 mkdir -p "$BIN" "$BOARD_DIR/logs" "$COMMON/hooks" "$COMMON/info"
-cp scripts/agents/board.py scripts/agents/common.sh scripts/agents/env.sh scripts/agents/agent-loop.sh scripts/agents/merge-bot.sh "$BIN/"
+cp scripts/agents/board.py scripts/agents/common.sh scripts/agents/env.sh scripts/agents/agent-loop.sh scripts/agents/merge-bot.sh scripts/agents/with-emulator.sh "$BIN/"
 cp .githooks/pre-push "$COMMON/hooks/pre-push"          # default hooks dir is shared by all worktrees
 for pat in '.agent/' '.claude/settings.local.json'; do
   grep -qxF "$pat" "$COMMON/info/exclude" 2>/dev/null || echo "$pat" >> "$COMMON/info/exclude"

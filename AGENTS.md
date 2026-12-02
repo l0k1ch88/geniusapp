@@ -28,10 +28,14 @@ Run from the worktree root. The loop scripts set `JAVA_HOME`, `ANDROID_HOME`, `G
 | One test class | `./gradlew testDebugUnitTest --tests "app.versecards.lyrics.CardGeneratorTest"` |
 | Lint | `./gradlew lintDebug` |
 | Build | `./gradlew assembleDebug` |
-| Instrumented (emulator only) | `./gradlew connectedDebugAndroidTest` with `ANDROID_SERIAL=emulator-5554` |
+| Instrumented (emulator only, under the emulator lock) | `bash "$(git rev-parse --git-common-dir)/agent-board/bin/with-emulator.sh" bash -c '<adb install ... && adb shell am instrument ...>'` |
 
 - A real phone is often plugged in. **Never** run instrumented tests or `adb` commands without `ANDROID_SERIAL=emulator-5554`.
-- `connectedDebugAndroidTest` uninstalls the app afterwards, which wipes its data.
+- `connectedDebugAndroidTest` uninstalls the app afterwards, which wipes its data. Prefer `adb -s emulator-5554 install -r`
+  (`-t` for the test APK) plus `adb -s emulator-5554 shell am instrument -w -e class <Class> app.versecards.test/androidx.test.runner.AndroidJUnitRunner`.
+- **One emulator is shared** by every agent and the merge bot. Run every install and instrumented run inside
+  `with-emulator.sh` (one call for the whole install + instrument sequence). It waits while another run holds the
+  emulator; exit 75 means it stayed busy for 45 min, 69 means the emulator is not running. The gate takes the same lock.
 - Run single test classes while iterating; run the gate once at the end.
 - **Windows / PowerShell (Codex):** plain `bash` may resolve to WSL. Run the gate with Git Bash explicitly:
   `& "$env:ProgramFiles\Git\bin\bash.exe" scripts/gate.sh --fast --owns .agent/owns.txt`.

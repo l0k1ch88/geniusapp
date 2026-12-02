@@ -27,8 +27,14 @@ Specs are in `docs/tasks/`. They reach `main` with the 1.1.0 PR, which is what a
 | T-005 | claude | T-002 | Instrumented tests for `VideoFrameComposer` layout and timing. |
 | T-006 | codex | T-002, T-003 | Clear the 10 lint warnings. |
 
-T-003, T-004 and T-005 own disjoint files and can run in parallel. T-003 and T-005 both use emulator-5554: run their
-instrumented checks one at a time, and only with `am instrument` (`connectedDebugAndroidTest` wipes the app's data).
+T-003, T-004 and T-005 own disjoint files and can run in parallel. Agents and the merge bot share emulator-5554:
+every install and instrumented run goes through `scripts/agents/with-emulator.sh`, a lock kept on the emulator itself
+(`/data/local/tmp/agent-emulator.lock`; a lock older than 1 h is treated as stale). Use `am instrument`, not
+`connectedDebugAndroidTest`, by hand: the latter uninstalls the app and wipes the QA project.
+
+Agent worktrees live in `D:\GeniusApp-wt\` (bot, claude-1, codex-1, codex-2). `setup.sh` places them next to the main
+checkout even when it runs from a linked worktree. Re-run it after changing `scripts/agents/` so the board's `bin/`
+copies are refreshed.
 
 ### Emulator QA fixture
 
