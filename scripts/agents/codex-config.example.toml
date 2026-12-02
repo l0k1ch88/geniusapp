@@ -1,0 +1,35 @@
+# Merge into ~/.codex/config.toml (Windows: %USERPROFILE%\.codex\config.toml).
+# Key names have changed between Codex CLI releases: confirm each against `codex --help`,
+# `codex exec --help` and the config reference for YOUR version (`codex --version`).
+
+# Subscription login only: run `codex login` and choose ChatGPT sign-in; keep OPENAI_API_KEY unset.
+
+# Subagents: on codex-cli 0.172.0, `codex features list` shows multi_agent_v2 = stable but OFF by default
+# (and the older multi_agent = deprecated). Leave it off for the loop: Codex tasks are sized so they don't need it.
+# Turn it on only for an interactive Codex session doing a large task:  codex features enable multi_agent_v2
+
+# Graphify (code graph; AGENTS.md section 3). Add it once, then sign in with the same Graphify account:
+#   codex mcp add graphify --url https://api.graphify.com/mcp
+#   codex mcp login graphify
+# Headless alternative to the browser sign-in: create a workspace API token in Graphify and use
+#   codex mcp add graphify --url https://api.graphify.com/mcp --bearer-token-env-var GRAPHIFY_API_TOKEN
+[mcp_servers.graphify]
+url = "https://api.graphify.com/mcp"
+
+[profiles.agent]
+approval_policy = "never"            # headless: nobody is there to approve
+sandbox_mode = "workspace-write"     # may write inside the worktree only
+model_reasoning_effort = "medium"    # raise per task with: codex exec -c model_reasoning_effort=high
+
+[sandbox_workspace_write]
+network_access = true                # Gradle resolves dependencies from Google/Maven Central
+# Gradle and the Android tools write outside the worktree. Add the folders they need, using your paths:
+writable_roots = [
+  "C:/Users/YOU/.gradle",
+  "C:/Users/YOU/.android",
+  "C:/Users/YOU/AppData/Local/Temp",
+]
+# If your Codex version's sandbox still blocks Gradle on Windows, run the Codex loop with
+# CODEX_PROFILE pointing at a profile that has sandbox_mode = "danger-full-access". That is acceptable here
+# only because the agent works in a throwaway worktree with no push rights that matter: the gate, the
+# protected-path check and the GitHub ruleset on main are the real boundary.
