@@ -49,15 +49,17 @@ copies are refreshed.
 ## Next feature: LRCLIB import, automatic card sync, cross-tab playback, beat cuts (target 1.2.0)
 
 Plan: [docs/plans/lrclib-import-and-auto-sync.md](docs/plans/lrclib-import-and-auto-sync.md). Specs:
-`docs/tasks/T-007.md` to `T-022.md` (each has its `board add` command in a comment at the bottom).
+`docs/tasks/T-007.md` to `T-023.md` (each has its `board add` command in a comment at the bottom).
 - **Decisions D1–D3 accepted on 2026-12-02:** LRCLIB as a lyrics source, the `INTERNET` permission, and uploading
   a song to the alignment server after a confirmation.
-- **T-007 (human) comes first:** apply them to AGENTS.md §1, and decide D5 (User-Agent). D4 is decided: Oracle Cloud
-  Ampere A1, CPU-only, HTTPS via DuckDNS + Caddy (T-014).
+- **T-007 is done (#12):** AGENTS.md §1 allows the two hosts. D4: the alignment server runs on Oracle Cloud Ampere A1,
+  CPU-only, at `https://versalyrics.duckdns.org` (repo `l0k1ch88/versecards-align`). D5: the User-Agent is
+  `VerseCards/1.2.0 (+https://www.tiktok.com/@l0k1.music)`.
 - Order:
   1. T-008, T-009, T-011 and T-010 (contract) run in parallel.
   2. Then T-012, T-015 and T-017, then T-013. The alignment server, T-014, lives outside this repo.
-  3. Then T-016, then T-018 (import + wiring).
+  3. Then T-016, then T-018 (import + wiring). T-023 (better matching for edited cards) runs any time after T-009
+     is merged, beside these.
   4. Then T-019 (Video tab) and T-020 (Song/Export tabs) in parallel.
   5. Then T-021 (optional beat pulse) and T-022 (QA + docs).
 - Design rules:
