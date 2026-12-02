@@ -15,7 +15,9 @@ object BeatTracker {
 
     fun track(envelope: FloatArray, framesPerSecond: Double): BeatResult {
         require(framesPerSecond.isFinite() && framesPerSecond > 0)
-        if (envelope.size < 2 || envelope.max() - envelope.min() <= 1e-4f) return empty
+        // NaN/Inf (e.g. from a float decoder) would poison every comparison below.
+        if (envelope.size < 2 || envelope.any { !it.isFinite() }) return empty
+        if (envelope.max() - envelope.min() <= 1e-4f) return empty
         val tempo = estimateTempo(envelope, framesPerSecond) ?: return empty
         val beatFrames = findBeats(envelope, tempo.period)
 
@@ -60,10 +62,11 @@ object BeatTracker {
         val shift = peakOffset(weighted, peak)
         val period = (firstSample + peak + shift).coerceIn(shortestPeriod.coerceAtLeast(1.0), longestPeriod)
 
-        // Compare the weighted peak against the baseline and maximum of the raw autocorrelation.
+        // Spec: (peak autocorrelation - mean) / (max - mean), all from the raw autocorrelation. The tempo prior only
+        // picks the peak; it must not lower the confidence of a clean beat far from 120 BPM.
         val correlationMean = candidates.sumOf { correlations[it] } / candidates.count()
         val spread = candidates.maxOf { correlations[it] } - correlationMean
-        val confidence = if (spread > 0.0) ((weighted[peak] - correlationMean) / spread).coerceIn(0.0, 1.0) else 0.0
+        val confidence = if (spread > 0.0) ((correlations[peak] - correlationMean) / spread).coerceIn(0.0, 1.0) else 0.0
         return Tempo(period, confidence.toFloat())
     }
 

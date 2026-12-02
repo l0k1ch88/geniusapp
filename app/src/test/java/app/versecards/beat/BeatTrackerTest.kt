@@ -46,6 +46,21 @@ class BeatTrackerTest {
         assertEquals(expected, BeatTracker.track(almostConstant, 43.0))
     }
 
+    @Test fun cleanSlowTrack_isConfident_despiteTempoPrior() {
+        val track = clickTrack(64) { 0.75 }
+        assertEquals(64.0, track.result.bpm, 1.0)
+        assertTrue("confidence ${track.result.confidence}", track.result.confidence >= 0.9f)
+    }
+
+    @Test fun nonFiniteEnvelope_givesEmptyGrid() {
+        val expected = BeatResult(0.0, emptyList(), emptyList(), 0f)
+        val periodic = FloatArray(2600) { if (it % 20 == 0) 1f else 0f }
+        for (bad in listOf(Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY)) {
+            val envelope = periodic.copyOf().also { it[1234] = bad }
+            assertEquals(expected, BeatTracker.track(envelope, 43.0))
+        }
+    }
+
     @Test fun halfTimeAmbiguity_prefersNear120() {
         val track = clickTrack(120) { if (it % 2 == 0) 0.75 else 0.45 }
         assertEquals(120.0, track.result.bpm, 1.0)
