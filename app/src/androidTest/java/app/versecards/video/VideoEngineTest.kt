@@ -93,7 +93,7 @@ class VideoEngineTest {
                     endMs = 3000, cardTimings = VideoTimeline.spaceEvenly(cards, 1000, 3000)))
             val manager = container.videoExportManager
             manager.render(project)
-            val state = withTimeout(180000) { manager.status.first { it is VideoStatus.Done || it is VideoStatus.Failed } }
+            val state = manager.awaitFinished(project.id)
             assertTrue(state.toString(), state is VideoStatus.Done)
             val gallery = (state as VideoStatus.Done).galleryUri!!
             try {
@@ -114,6 +114,36 @@ class VideoEngineTest {
         } finally { song.delete(); container.audio.delete(imported.fileName) }
     }
 
+    @Test fun cancelledRenderCleansItsDirectoryBeforeRetry() = runBlocking {
+        val manager = context.appContainer.videoExportManager
+        val root = File(context.cacheDir, VideoExportManager.VIDEO_DIR)
+        val earlier = root.listFiles().orEmpty().toSet()
+        val project = Project(
+            id = "cancel-render",
+            cards = listOf(Card("one", listOf("One"))),
+            video = VideoSettings(startMs = 0, endMs = 1000),
+        )
+        val cancellation = launch(Dispatchers.Unconfined) {
+            withTimeout(180_000) {
+                manager.status.first { it is VideoStatus.Running && it.projectId == project.id && it.phase == "Rendering frames" }
+            }
+            val partial = (root.listFiles().orEmpty().toSet() - earlier).single()
+            manager.cancel()
+            assertEquals(VideoStatus.Cancelled(project.id), manager.awaitFinished(project.id))
+            assertFalse(manager.isRunning)
+            assertFalse(partial.exists())
+        }
+        manager.render(project)
+        cancellation.join()
+
+        val empty = project.copy(id = "empty-render", cards = emptyList())
+        manager.render(empty)
+        assertEquals(VideoStatus.Failed(empty.id, "There are no cards to put in the video."), manager.awaitFinished(empty.id))
+        assertFalse(manager.isRunning)
+        manager.dismiss()
+        assertEquals(VideoStatus.Idle, manager.status.value)
+    }
+
     /** Two exports with the same display name must not replace or delete each other's share file. */
     @Test fun twoSameNameExportsKeepBothShareUrisReadable() = runBlocking {
         val manager = context.appContainer.videoExportManager
@@ -122,18 +152,19 @@ class VideoEngineTest {
         fun project(n: Int) = Project(id = "share-cache-$n", title = title, cards = cards, globalStyle = CardStyle.BAND_PRESET,
             video = VideoSettings(startMs = 0, endMs = 1000, cardTimings = VideoTimeline.spaceEvenly(cards, 0, 1000)))
         suspend fun renderOnce(n: Int): VideoStatus.Done {
-            withTimeout(60000) { while (manager.isRunning) delay(50) }
-            manager.render(project(n))
-            val state = withTimeout(180000) {
-                manager.status.first { (it is VideoStatus.Done && it.projectId == "share-cache-$n") || it is VideoStatus.Failed }
-            }
+            val p = project(n)
+            manager.render(p)
+            val state = manager.awaitFinished(p.id)
             assertTrue(state.toString(), state is VideoStatus.Done)
+            assertFalse(manager.isRunning)
             return state as VideoStatus.Done
         }
         val done = mutableListOf<VideoStatus.Done>()
         try {
-            done += renderOnce(1)
-            done += renderOnce(2)
+            withContext(Dispatchers.Unconfined) {
+                done += renderOnce(1)
+                done += renderOnce(2)
+            }
             val (first, second) = done
             assertEquals(first.fileName, second.fileName)
             assertNotEquals(first.shareUri, second.shareUri)
@@ -153,6 +184,18 @@ class VideoEngineTest {
             }
             done.mapNotNull { it.galleryUri }.forEach { context.contentResolver.delete(it, null, null) }
             manager.dismiss()
+            assertEquals(VideoStatus.Idle, manager.status.value)
+        }
+    }
+
+    private suspend fun VideoExportManager.awaitFinished(projectId: String): VideoStatus = withTimeout(180_000) {
+        status.first {
+            when (it) {
+                is VideoStatus.Done -> it.projectId == projectId
+                is VideoStatus.Failed -> it.projectId == projectId
+                is VideoStatus.Cancelled -> it.projectId == projectId
+                else -> false
+            }
         }
     }
 }
