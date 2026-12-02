@@ -1,7 +1,7 @@
 # Plan: LRCLIB import, automatic card sync, cross-tab playback and beat cuts (target 1.2.0)
 
-Status: **D1–D3 accepted (2026-12-02). Specs written: [T-007](../tasks/T-007.md) to [T-022](../tasks/T-022.md).**
-D4 decided 2026-12-02 (Oracle Cloud Ampere A1, CPU-only, DuckDNS + Caddy). D5 is still open; it belongs to T-007. Written against `main` at `9f68049`. No app code has changed yet.
+Status: **D1–D3 accepted (2026-12-02). Specs written: [T-007](../tasks/T-007.md) to [T-023](../tasks/T-023.md).**
+D4 and D5 decided 2026-12-02 (Oracle Cloud Ampere A1, CPU-only, DuckDNS + Caddy; User-Agent with the TikTok link). Written against `main` at `9f68049`. No app code has changed yet.
 
 ## 1. What changes for the user
 
@@ -33,7 +33,7 @@ D4 decided 2026-12-02 (Oracle Cloud Ampere A1, CPU-only, DuckDNS + Caddy). D5 is
 | D2 | Add the `INTERNET` permission. Network calls happen only after an explicit tap (Search, Sync automatically, the alignment upload). No background traffic, no analytics. | **Accepted 2026-12-02** |
 | D3 | Upload the song to the alignment server, after a confirmation each time that names the host and the file size. The server deletes the audio when the job ends. | **Accepted 2026-12-02** |
 | D4 | The alignment server runs on the owner's Oracle Cloud Always Free Ampere A1 instance (aarch64, resized to 2 OCPU / 12 GB, the account's A1 limit, fresh Ubuntu 24.04), CPU only. HTTPS through a free DuckDNS name (`<name>.duckdns.org`) and Caddy with an automatic Let's Encrypt certificate. `versecards.alignUrl = https://versalyrics.duckdns.org` (live since 2026-12-02; a 3-min song aligns in about 2.5 min). Tier 2 stays hidden while the property is empty. | **Decided 2026-12-02** |
-| D5 | The User-Agent string, `VerseCards/1.2.0 (+<public page or contact>)`. LRCLIB requires a homepage or contact, and the repo is private, so a repo link reaches nobody. | Open, part of T-007 |
+| D5 | The User-Agent string `VerseCards/1.2.0 (+https://www.tiktok.com/@l0k1.music)` (version from `versionName`). LRCLIB asks for a homepage or contact; the repo is private, so the public TikTok is the contact. | **Decided 2026-12-02** |
 
 Not decided by D1–D3: beat analysis. It runs entirely on the device and needs no new permission.
 
@@ -291,7 +291,8 @@ cancels the old one. Its status is `StateFlow<Map<String, SyncState>>`.
     skipping label entries; a card that starts with a shown label takes its first real line.
 - **Cards were edited:** take each card's first non-label line and greedily find the next lyric line with
   similarity ≥ 0.85 (a card made from a selection matches by prefix or contains). The span covers that card's
-  matched lines.
+  matched lines. T-009 ships the greedy, prefix-only version; T-023 replaces it with a monotonic assignment
+  over all cards and adds "contains", so one misplaced card can't take the later cards down with it.
 - **Card time** = `lineTimes[firstLine] − syncLeadMs`, clamped to ≥ 0. Untimed cards are left out of the map, and
   `VideoTimeline` interpolates them.
 - **Regenerating:** `generateCards()` re-maps a valid cached LRC, so changing the split mode keeps the cards
@@ -423,7 +424,7 @@ at a time.
 
 | Phase | Task | Agent | Depends on | What |
 |---|---|---|---|---|
-| 0 | [T-007](../tasks/T-007.md) | human | – | Apply D1–D3 to AGENTS.md, decide D5 (D4 is decided). |
+| 0 | [T-007](../tasks/T-007.md) | human | – | Apply D1–D3 to AGENTS.md, record D4 and D5. Merged (#12). |
 | 1 | [T-008](../tasks/T-008.md) | any | – | LRC parser v2, lyrics signature. |
 | 1 | [T-009](../tasks/T-009.md) | claude | – | Card timing mapper, `generateWithSourceLines`, `cardLineSpans`. |
 | 1 | [T-010](../tasks/T-010.md) | claude | T-007 | Contract: model, manifest, Gradle, network config. |
@@ -438,13 +439,15 @@ at a time.
 | 5 | [T-019](../tasks/T-019.md) | claude | T-018 | Video tab: sync, lead, beat controls, row highlight. |
 | 5 | [T-020](../tasks/T-020.md) | claude | T-018 | Song and Export tab playback highlight, sync status, timing sheet. |
 | 6 | [T-021](../tasks/T-021.md) | claude | T-019 | Optional beat pulse in `VideoFrameComposer`. |
+| 3+ | [T-023](../tasks/T-023.md) | claude | T-009 | Edited-card matching: monotonic assignment, "contains" (review of #15). |
 | 6 | [T-022](../tasks/T-022.md) | human + claude | T-019, T-020, T-014 | QA on emulator-5554, README, VERIFICATION, HANDOFF, release. |
 
 What can run together:
 - Phase 1: T-008, T-009 and T-011 run in parallel, plus T-010 once T-007 is done.
 - Phase 2: T-012, T-015 and T-017 run in parallel (all need T-010).
 - Phase 2b: T-013 (needs T-012's `HttpTransport`). T-014 runs outside the repo.
-- Then T-016, then T-018.
+- Then T-016, then T-018. T-023 can run any time after T-009 is merged (it owns only `CardTimingMapper`,
+  `TextMatch` and their tests).
 - Then T-019 and T-020 in parallel (disjoint files).
 - Then T-021 and T-022.
 
