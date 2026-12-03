@@ -1,11 +1,13 @@
 package app.versecards.sync
 
 import app.versecards.lyrics.CardGenerator
+import app.versecards.lyrics.CardOperations
 import app.versecards.model.Card
 import app.versecards.model.Project
 import app.versecards.model.SplitMode
 import app.versecards.model.SplitSettings
 import app.versecards.video.LrcLine
+import kotlin.system.measureNanoTime
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -181,7 +183,105 @@ class CardTimingMapperTest {
         assertEquals(LineAlignment(listOf(100L, 200L), 1f), alignment)
     }
 
+    @Test fun selectionFromChorus_doesNotSwallowLaterCards() {
+        val project = editedProject(
+            chorusLyrics,
+            chorus, listOf("Come home"), listOf("Bright sky", "Rain falls"), chorus,
+        )
+        assertEquals(listOf(0..1, 1..1, 2..3, 4..5), CardTimingMapper.cardLineSpans(project))
+        assertEquals(
+            CardMapping(mapOf("card-0" to 100L, "card-1" to 200L, "card-2" to 300L, "card-3" to 500L), 4, 1f),
+            CardTimingMapper.map(project, chorusTimes),
+        )
+    }
+
+    @Test fun misplacedCard_isDropped_notTheCardsAfterIt() {
+        val project = editedProject(
+            "Sunrise\nFeather\nMorning\nDancing\nThunder",
+            listOf("Thunder"), listOf("Feather"), listOf("Morning"), listOf("Dancing"),
+        )
+        assertEquals(listOf(null, 1..1, 2..2, 3..3), CardTimingMapper.cardLineSpans(project))
+    }
+
+    @Test fun cardFromSelection_matchesInsideLine() {
+        val project = editedProject("Sunrise\nHold on a little longer", listOf("a little longer"))
+        assertEquals(listOf(1..1), CardTimingMapper.cardLineSpans(project))
+    }
+
+    @Test fun splitAtCursor_secondHalfSharesLine_andIsUntimed() {
+        val lyric = "Hold on a little longer"
+        val original = editedProject(lyric, listOf(lyric))
+        val operations = CardOperations { "split-card" }
+        val splitCards = requireNotNull(operations.splitAtOffset(original.cards, 0, lyric, lyric.indexOf("little")))
+        val project = original.copy(cards = splitCards)
+        assertEquals(listOf(0..0, 0..0), CardTimingMapper.cardLineSpans(project))
+        assertEquals(CardMapping(mapOf("card-0" to 100L), 1, 0.5f), CardTimingMapper.map(project, times))
+    }
+
+    @Test fun duplicatedCard_isUntimed_andLaterCardsKeepTheirLines() {
+        val project = editedProject(chorusLyrics, chorus, chorus, listOf("Bright sky", "Rain falls"), chorus)
+        assertEquals(listOf(0..1, 0..1, 2..3, 4..5), CardTimingMapper.cardLineSpans(project))
+        assertEquals(
+            CardMapping(mapOf("card-0" to 100L, "card-2" to 300L, "card-3" to 500L), 3, 0.75f),
+            CardTimingMapper.map(project, chorusTimes),
+        )
+    }
+
+    @Test fun shortFragment_doesNotMatchByContains() {
+        val project = editedProject("Hold on a little longer", listOf("on a"))
+        assertEquals(listOf(null), CardTimingMapper.cardLineSpans(project))
+    }
+
+    @Test fun repeatedChorusCards_takeDistinctOccurrences() {
+        val lyricBlock = chorus.joinToString("\n")
+        val project = editedProject(List(3) { lyricBlock }.joinToString("\n"), chorus, chorus, chorus)
+        assertEquals(listOf(0..1, 2..3, 4..5), CardTimingMapper.cardLineSpans(project))
+    }
+
+    @Test fun cyrillicSelection_matchesInsideLine() {
+        val project = editedProject("Тримайся ще трохи довше 🇺🇦", listOf("ЩЕ 🫶 ТРОХИ"))
+        assertEquals(listOf(0..0), CardTimingMapper.cardLineSpans(project))
+    }
+
+    @Test fun equalScores_chooseEarliestStartAfterTheSharedFirstStart() {
+        val project = editedProject("Bright sky\nHold on\nRain falls\nHold on", listOf("Bright sky"), listOf("Hold on"))
+        assertEquals(listOf(0..0, 1..1), CardTimingMapper.cardLineSpans(project))
+    }
+
+    @Test fun exactMatchAfterContainedMatch_winsWithHigherScore() {
+        val project = editedProject("Hold on a little longer\nA little longer", listOf("a little longer"))
+        assertEquals(listOf(1..1), CardTimingMapper.cardLineSpans(project))
+    }
+
+    @Test fun editedCards_skipOverlongLyricLinesWithoutShiftingIndices() {
+        val overlongLine = "Hold on " + "🎵".repeat(493)
+        val project = editedProject("$overlongLine\nHold on", listOf("Hold on"))
+        assertEquals(listOf(1..1), CardTimingMapper.cardLineSpans(project))
+    }
+
+    @Test fun editedCards_assignSixtyCardsAcrossOneHundredFiftyLines() {
+        val lyrics = List(75) { chorus }.flatten().joinToString("\n")
+        val cards = Array(60) { if (it % 2 == 0) listOf(chorus.first()) else chorus }
+        val project = editedProject(lyrics, *cards)
+        val expected = cards.mapIndexed { index, lines -> 2 * index until 2 * index + lines.size }
+        repeat(3) { assertEquals(expected, CardTimingMapper.cardLineSpans(project)) }
+        val samples = List(5) {
+            measureNanoTime { assertEquals(expected, CardTimingMapper.cardLineSpans(project)) }
+        }.sorted()
+        println("60 cards × 150 lyric lines: median ${samples[samples.size / 2] / 1_000_000.0} ms")
+    }
+
     private val times = listOf(100L, 200L, 300L, 400L)
+    private val chorus = listOf("Hold on", "Come home")
+    private val chorusLyrics = "Hold on\nCome home\nBright sky\nRain falls\nHold on\nCome home"
+    private val chorusTimes = List(6) { (it + 1) * 100L }
+
+    private fun editedProject(lyrics: String, vararg cards: List<String>): Project = Project(
+        id = "song",
+        lyrics = lyrics,
+        cards = cards.mapIndexed { index, lines -> Card("card-$index", lines) },
+        cardsEditedSinceGeneration = true,
+    )
 
     private fun timed(vararg lines: String): List<LrcLine> =
         lines.mapIndexed { index, line -> LrcLine((index + 1) * 100L, line) }

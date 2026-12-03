@@ -4,14 +4,15 @@ import app.versecards.lyrics.CardGenerator
 import app.versecards.lyrics.LyricsParser
 import app.versecards.model.Project
 import app.versecards.video.LrcLine
+import kotlin.math.abs
 
 data class LineAlignment(val lineTimes: List<Long?>, val coverage: Float)
 
 data class CardMapping(val timings: Map<String, Long>, val timedCards: Int, val coverage: Float)
 
 object CardTimingMapper {
-    private const val MAX_LINE_LENGTH = 500
     private const val GAP_PENALTY = -0.2
+    private const val OVERLAP_PENALTY = 0.5
     private const val SCORE_TOLERANCE = 1e-9
     private const val SKIP_LRC: Byte = 0
     private const val SKIP_LYRIC: Byte = 1
@@ -76,7 +77,10 @@ object CardTimingMapper {
         return LineAlignment(lineTimes, matched.toFloat() / lyricLines.size)
     }
 
-    fun cardLineSpans(project: Project): List<IntRange?> {
+    fun cardLineSpans(project: Project): List<IntRange?> =
+        generatedCardLineSpans(project) ?: editedCardLineSpans(project)
+
+    private fun generatedCardLineSpans(project: Project): List<IntRange?>? {
         if (project.cards.isEmpty()) return emptyList()
         if (!project.cardsEditedSinceGeneration && project.generatedSignature == project.currentSignature) {
             val generated = CardGenerator.generateWithSourceLines(project.lyrics, project.splitSettings)
@@ -86,33 +90,135 @@ object CardTimingMapper {
                 }
             }
         }
+        return null
+    }
 
-        val lyrics = LyricsParser.parse(project.lyrics).flatMap { stanza -> stanza.lines.map(TextMatch::normalize) }
-        var nextLyricLine = 0
-        return project.cards.map { card ->
-            val lines = card.lines.mapNotNull { rawLine ->
+    private data class Placement(val span: IntRange, val score: Double)
+
+    private class PlacementPath(
+        val cardIndex: Int,
+        val span: IntRange,
+        val score: Double,
+        val next: PlacementPath?,
+    )
+
+    private fun editedCardLineSpans(project: Project): List<IntRange?> {
+        val lyrics = LyricsParser.parse(project.lyrics).flatMap { stanza ->
+            stanza.lines.map(TextMatch::normalizeLyricLine)
+        }
+        val scoresByCardLine = mutableMapOf<String, FloatArray>()
+        val placements = project.cards.map { card ->
+            val lineScores = card.lines.mapNotNull { rawLine ->
                 val line = LyricsParser.cleanLine(rawLine)
-                if (line.isEmpty() || LyricsParser.isSectionLabel(line)) null else TextMatch.normalize(line)
+                if (line.isEmpty() || LyricsParser.isSectionLabel(line)) return@mapNotNull null
+                val normalized = TextMatch.normalize(line)
+                scoresByCardLine.getOrPut(normalized) {
+                    FloatArray(lyrics.size) { TextMatch.editedCardLineScore(normalized, lyrics[it]) }
+                }
             }
-            val firstLine = lines.firstOrNull() ?: return@map null
-            val first = (nextLyricLine until lyrics.size).firstOrNull { matchesCardLine(firstLine, lyrics[it]) }
-                ?: return@map null
-            var matched = 1
-            while (matched < lines.size && first + matched < lyrics.size &&
-                matchesCardLine(lines[matched], lyrics[first + matched])
-            ) {
+            if (lineScores.isEmpty()) emptyList() else cardPlacements(lineScores, lyrics.size)
+        }
+        return choosePlacements(placements, lyrics.size)
+    }
+
+    private fun cardPlacements(lineScores: List<FloatArray>, lyricCount: Int): List<Placement> = buildList {
+        for (start in 0 until lyricCount) {
+            var matched = 0
+            var score = 0.0
+            while (matched < lineScores.size && start + matched < lyricCount) {
+                val lineScore = lineScores[matched][start + matched]
+                if (lineScore == 0f) break
+                score += lineScore
                 matched++
             }
-            nextLyricLine = first + matched
-            first until nextLyricLine
+            if (matched > 0) add(Placement(start until start + matched, score))
         }
     }
 
+    private fun choosePlacements(placements: List<List<Placement>>, lyricCount: Int): List<IntRange?> {
+        val previousSpans = placements.flatMap { options -> options.map { it.span } }.distinct() + listOf(null)
+        val stateBySpan = previousSpans.withIndex().associate { (index, span) -> span to index }
+        val bestScores = DoubleArray(previousSpans.size)
+        val bestPaths = arrayOfNulls<PlacementPath>(previousSpans.size)
+
+        // Work backwards so each state can compare complete suffixes on a tie. The whole previous
+        // span matters because two placements with the same start can overlap by different amounts.
+        for (cardIndex in placements.indices.reversed()) {
+            if (placements[cardIndex].isEmpty()) continue
+            val candidates = arrayOfNulls<PlacementPath>(lyricCount)
+            for (placement in placements[cardIndex]) {
+                val state = stateBySpan.getValue(placement.span)
+                candidates[placement.span.first] =
+                    PlacementPath(cardIndex, placement.span, placement.score + bestScores[state], bestPaths[state])
+            }
+
+            // Cache the best choice at or after each start so disjoint spans need one lookup.
+            val bestAtOrAfter = arrayOfNulls<PlacementPath>(lyricCount + 1)
+            for (start in candidates.indices.reversed()) {
+                val candidate = candidates[start]
+                val later = bestAtOrAfter[start + 1]
+                bestAtOrAfter[start] = if (candidate != null &&
+                    (later == null || candidate.score >= later.score - SCORE_TOLERANCE)
+                ) candidate else later
+            }
+
+            // Keeping the previous row's answer skips this card. All candidate tails came from that row.
+            for ((state, previous) in previousSpans.withIndex()) {
+                val disjoint = bestAtOrAfter[(previous?.last ?: -1) + 1]
+                if (disjoint != null && isBetter(disjoint, disjoint.score, bestPaths[state], bestScores[state])) {
+                    bestScores[state] = disjoint.score
+                    bestPaths[state] = disjoint
+                }
+
+                if (previous == null) continue
+                for (start in previous) {
+                    val candidate = candidates[start] ?: continue
+                    val overlap = minOf(previous.last, candidate.span.last) - start + 1
+                    val score = candidate.score - OVERLAP_PENALTY * overlap
+                    if (isBetter(candidate, score, bestPaths[state], bestScores[state])) {
+                        bestScores[state] = score
+                        bestPaths[state] = candidate
+                    }
+                }
+            }
+        }
+
+        val spans = MutableList<IntRange?>(placements.size) { null }
+        var path = bestPaths.last()
+        while (path != null) {
+            spans[path.cardIndex] = path.span
+            path = path.next
+        }
+        return spans
+    }
+
+    private fun isBetter(candidate: PlacementPath, score: Double, best: PlacementPath?, bestScore: Double): Boolean {
+        val difference = score - bestScore
+        return difference > SCORE_TOLERANCE ||
+            (abs(difference) <= SCORE_TOLERANCE && startsBeforeOrEqual(candidate, best))
+    }
+
+    private fun startsBeforeOrEqual(left: PlacementPath, right: PlacementPath?): Boolean {
+        var a: PlacementPath? = left
+        var b = right
+        while (a !== b && a != null && b != null) {
+            if (a.span.first != b.span.first) return a.span.first < b.span.first
+            a = a.next
+            b = b.next
+        }
+        return a == null || a === b
+    }
+
     fun map(project: Project, lineTimes: List<Long?>, leadMs: Long = 0L): CardMapping {
-        val spans = cardLineSpans(project)
+        val generatedSpans = generatedCardLineSpans(project)
+        val spans = generatedSpans ?: editedCardLineSpans(project)
         val timings = buildMap {
+            var previousStart = -1
             for ((index, span) in spans.withIndex()) {
-                val time = span?.let { lineTimes.getOrNull(it.first) } ?: continue
+                val start = span?.first ?: continue
+                if (generatedSpans == null && start == previousStart) continue
+                previousStart = start
+                val time = lineTimes.getOrNull(start) ?: continue
                 put(project.cards[index].id, (time - leadMs).coerceAtLeast(0L))
             }
         }
@@ -120,9 +226,5 @@ object CardTimingMapper {
         return CardMapping(timings, timings.size, coverage)
     }
 
-    private fun normalizeForAlignment(line: String): String =
-        if (line.codePointCount(0, line.length) > MAX_LINE_LENGTH) "" else TextMatch.normalize(line)
-
-    private fun matchesCardLine(cardLine: String, lyricLine: String): Boolean =
-        TextMatch.normalizedSimilarity(cardLine, lyricLine) >= TextMatch.PREFIX_SIMILARITY
+    private fun normalizeForAlignment(line: String): String = TextMatch.normalizeLyricLine(line)
 }
