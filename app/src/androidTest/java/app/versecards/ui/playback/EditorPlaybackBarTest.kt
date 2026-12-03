@@ -14,6 +14,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.versecards.MainActivity
+import app.versecards.appContainer
 import app.versecards.model.Card
 import app.versecards.model.Project
 import app.versecards.model.VideoSettings
