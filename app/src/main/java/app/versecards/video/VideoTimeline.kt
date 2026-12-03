@@ -1,5 +1,7 @@
 package app.versecards.video
 
+import app.versecards.beat.BeatSnap
+import app.versecards.model.BeatSnapMode
 import app.versecards.model.Card
 import app.versecards.model.VideoSettings
 import kotlin.math.max
@@ -90,8 +92,31 @@ object VideoTimeline {
         return times.toList() to outOfOrder
     }
 
+    /** Song times used by preview and export, including any beat snapping. */
+    fun effectiveCardTimes(cards: List<Card>, settings: VideoSettings): List<Long> =
+        snapTimes(resolveCardTimes(cards, settings).first, cards, settings)
+
+    fun isSnapped(cards: List<Card>, settings: VideoSettings): List<Boolean> {
+        val resolved = resolveCardTimes(cards, settings).first
+        val effective = snapTimes(resolved, cards, settings)
+        return resolved.indices.map { resolved[it] != effective[it] }
+    }
+
+    private fun snapTimes(times: List<Long>, cards: List<Card>, settings: VideoSettings): List<Long> {
+        val grid = settings.beatGrid?.takeIf { it.audioFileName == settings.audioFileName } ?: return times
+        val points = when (settings.beatSnap) {
+            BeatSnapMode.OFF -> return times
+            BeatSnapMode.BEAT -> grid.beatsMs
+            BeatSnapMode.BAR -> grid.downbeatsMs.ifEmpty { grid.beatsMs }
+        }
+        if (points.isEmpty()) return times
+        val locked = cards.indices.filterTo(mutableSetOf()) { cards[it].id in settings.unsnappedCardIds }
+        return BeatSnap.apply(times, points, settings.beatSnapWindowMs.toLong(), MIN_CARD_MS, locked)
+    }
+
     fun build(cards: List<Card>, settings: VideoSettings): Timeline {
-        val (times, outOfOrder) = resolveCardTimes(cards, settings)
+        val (resolved, outOfOrder) = resolveCardTimes(cards, settings)
+        val times = snapTimes(resolved, cards, settings)
         if (times.isEmpty()) return Timeline(emptyList(), 0L, settings.startMs, emptyList())
         val songStart = settings.startMs
         val songEnd = settings.endMs
