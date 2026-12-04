@@ -165,16 +165,69 @@ def agent_worktrees():
             if "-" in name and board.AGENT_RE.match(name) and home is not None and Path(path).parent == home}
 
 
+# Runs in a short-lived python that starts the script and exits at once, so the script's parent is gone.
+# Stopping or restarting the dashboard can kill its whole process tree (the desktop app's preview does);
+# a loop started directly from here died with it and left its agent session without a runner.
+_LAUNCHER = r"""
+import os, subprocess, sys
+log, cmd = sys.argv[1], sys.argv[2:]
+if os.name == "nt":
+    base = 0x00000200 | 0x08000000           # CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+    tries, extra = [base | 0x01000000, base], {}  # first also leave the dashboard's job object, if it allows that
+else:
+    tries, extra = [0], {"start_new_session": True}
+with open(log, "ab") as f:
+    for i, flags in enumerate(tries):
+        try:
+            p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT,
+                                 creationflags=flags, **extra)
+            break
+        except OSError:
+            if i == len(tries) - 1:
+                raise
+print(p.pid)
+"""
+
+
+def pid_alive(pid):
+    if os.name != "nt":
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+    import ctypes
+    k = ctypes.windll.kernel32
+    h = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return False
+    try:
+        code = ctypes.c_ulong()
+        return bool(k.GetExitCodeProcess(h, ctypes.byref(code))) and code.value == 259  # STILL_ACTIVE
+    finally:
+        k.CloseHandle(h)
+
+
+class Detached:
+    """A script started through _LAUNCHER: no child of ours, so only its pid is known, not its exit code."""
+    def __init__(self, pid):
+        self.pid = pid
+
+    def running(self):
+        return pid_alive(self.pid)
+
+
 def spawn(script, args, cwd, log, env=None):
     """Start a board script with Git Bash, detached, appending to log. It outlives the dashboard on purpose."""
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("ab") as f:
         f.write(f"\n=== started from the dashboard at {board.iso(board.now())} in {cwd}\n".encode())
-        f.flush()
-        detach = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW}
-                  if os.name == "nt" else {"start_new_session": True})
-        return subprocess.Popen([find_bash(), str(script), *args], cwd=cwd, stdin=subprocess.DEVNULL, stdout=f,
-                                stderr=subprocess.STDOUT, env={**os.environ, **(env or {})}, **detach)
+    r = subprocess.run([sys.executable, "-c", _LAUNCHER, str(log), find_bash(), str(script), *args], cwd=cwd,
+                       env={**os.environ, **(env or {})}, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                       timeout=30, **({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}))
+    if r.returncode != 0 or not r.stdout.strip().isdigit():
+        raise OSError(f"could not start {script}: {(r.stderr or r.stdout).strip()[-300:]}")
+    return Detached(int(r.stdout.strip()))
 
 
 def alive_age(path):
@@ -236,7 +289,7 @@ def runner_status(agent, wt=None):
     mine = _loops.get(agent)
     if age is not None and age < ALIVE_FRESH_S:
         state = "running"
-    elif mine and mine["proc"].poll() is None and time.time() - mine["at"] < START_GRACE_S:
+    elif mine and time.time() - mine["at"] < START_GRACE_S and mine["proc"].running():
         state = "starting"
     else:
         state = "idle"
@@ -321,10 +374,9 @@ def watcher_status():
     running = age is not None and age < ALIVE_FRESH_S
     enabled = not off.exists()
     proc = _spawn["proc"]
-    exit_code = proc.poll() if proc else None
     if running:
         state = "running" if enabled else "stopping"
-    elif proc and exit_code is None and time.time() - _spawn["at"] < START_GRACE_S:
+    elif proc and time.time() - _spawn["at"] < START_GRACE_S and proc.running():
         state = "starting"
     else:
         state = "stopped"
@@ -345,7 +397,7 @@ def watcher_status():
         "state": state, "enabled": enabled,
         "last_seen": board.iso(datetime.fromtimestamp(time.time() - age, timezone.utc)) if age is not None else None,
         "info": info, "stop": stop.read_text(encoding="utf-8", errors="replace").strip()[:500] if stop.exists() else None,
-        "stop_path": str(stop), "exit_code": exit_code if state == "stopped" else None,
+        "stop_path": str(stop),
         "problem": problem, "log_path": str(log), "log_tail": tail(log),
     }
 
