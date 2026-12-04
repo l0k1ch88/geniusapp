@@ -29,10 +29,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.versecards.lyrics.CardGenerator
@@ -40,18 +46,25 @@ import app.versecards.lyrics.LyricsParser
 import app.versecards.model.Project
 import app.versecards.model.SplitMode
 import app.versecards.model.SplitSettings
+import app.versecards.model.TimingSource
+import app.versecards.sync.CardTimingMapper
+import app.versecards.sync.LyricsHighlight
+import app.versecards.sync.LyricsSignature
+import app.versecards.sync.SyncState
 import app.versecards.ui.ProjectViewModel
 import app.versecards.ui.components.ConfirmDialog
 import app.versecards.ui.components.NoticeCard
 import app.versecards.ui.components.SectionHeader
 import app.versecards.ui.components.SegmentedRow
 import app.versecards.ui.components.SwitchRow
+import app.versecards.ui.playback.LocalEditorPlayback
 
 @Composable
 fun SongTab(project: Project, vm: ProjectViewModel, onGenerated: () -> Unit, onEditBreaks: () -> Unit) {
     var confirmRegenerate by rememberSaveable { mutableStateOf(false) }
     var showImport by rememberSaveable(project.id) { mutableStateOf(false) }
     val lyricsRevision by vm.lyricsFieldRevision.collectAsStateWithLifecycle()
+    val syncState by vm.syncState.collectAsStateWithLifecycle()
     val stanzas = remember(project.lyrics) { LyricsParser.parse(project.lyrics) }
     val lineCount = stanzas.sumOf { it.lines.size }
     val stanzaCount = stanzas.count { it.lines.isNotEmpty() }
@@ -62,6 +75,30 @@ fun SongTab(project: Project, vm: ProjectViewModel, onGenerated: () -> Unit, onE
     var title by rememberSaveable(project.id, lyricsRevision, stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue(project.title)) }
     var artist by rememberSaveable(project.id, lyricsRevision, stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue(project.artist)) }
     var lyrics by rememberSaveable(project.id, lyricsRevision, stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue(project.lyrics)) }
+    var lyricsFocused by remember { mutableStateOf(false) }
+    val playback = LocalEditorPlayback.current
+    val activeIndex = playback?.takeIf { it.hasPosition.value }?.activeCardIndex?.value ?: -1
+    val activeSpan = if (activeIndex >= 0) {
+        remember(project.lyrics, project.cards, settings, project.generatedSignature, project.cardsEditedSinceGeneration) {
+            CardTimingMapper.cardLineSpans(project)
+        }.getOrNull(activeIndex)
+    } else {
+        null
+    }
+    val highlightColor = MaterialTheme.colorScheme.primaryContainer
+    val lyricTransformation = remember(lyricsFocused, lyrics.text, project.lyrics, activeSpan, highlightColor) {
+        if (lyricsFocused || activeSpan == null || lyrics.text != project.lyrics) {
+            VisualTransformation.None
+        } else {
+            val ranges = LyricsHighlight.charRanges(lyrics.text, activeSpan)
+            VisualTransformation { text ->
+                val highlighted = AnnotatedString.Builder(text).apply {
+                    for (range in ranges) addStyle(SpanStyle(background = highlightColor), range.first, range.last + 1)
+                }
+                TransformedText(highlighted.toAnnotatedString(), OffsetMapping.Identity)
+            }
+        }
+    }
 
     fun generate() {
         if (vm.generateCards()) onGenerated()
@@ -105,7 +142,8 @@ fun SongTab(project: Project, vm: ProjectViewModel, onGenerated: () -> Unit, onE
                 )
             },
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-            modifier = Modifier.fillMaxWidth().testTag("lyrics"),
+            visualTransformation = lyricTransformation,
+            modifier = Modifier.fillMaxWidth().onFocusChanged { lyricsFocused = it.isFocused }.testTag("lyrics"),
         )
         OutlinedButton(
             onClick = { vm.addCardFromSelection(lyrics.text.substring(lyrics.selection.min, lyrics.selection.max), lyrics.selection.min) },
@@ -119,6 +157,7 @@ fun SongTab(project: Project, vm: ProjectViewModel, onGenerated: () -> Unit, onE
                 Text("Import lyrics from a service…")
             }
         }
+        SongTimingStatus(project, syncState)
 
         SectionHeader("Cards")
         SegmentedRow(
@@ -208,5 +247,39 @@ fun SongTab(project: Project, vm: ProjectViewModel, onGenerated: () -> Unit, onE
                 confirmRegenerate = regenerate
             },
         )
+    }
+}
+
+@Composable
+private fun SongTimingStatus(project: Project, syncState: SyncState) {
+    val source = if (project.cards.none { it.id in project.video.cardTimings }) {
+        "none yet"
+    } else {
+        when (project.video.timingSource) {
+            TimingSource.LRCLIB -> "synced from LRCLIB"
+            TimingSource.ALIGNMENT -> "by alignment"
+            TimingSource.LRC_FILE -> "from an .lrc file"
+            TimingSource.NONE, TimingSource.MANUAL -> "tapped by hand"
+        }
+    }
+    val stale = remember(project.lyrics, project.syncedLyrics) {
+        project.syncedLyrics?.let { it.lyricsSignature != LyricsSignature.of(project.lyrics) } == true
+    }
+    val syncMessage = when (syncState) {
+        is SyncState.Fetching, is SyncState.Aligning -> "Syncing timings…"
+        is SyncState.AwaitingConsent -> "Review the sync request on the Video tab."
+        is SyncState.Unavailable -> "Sync unavailable. See the Video tab."
+        SyncState.Idle, is SyncState.Synced -> null
+    }
+    Column(Modifier.padding(vertical = 4.dp)) {
+        Text("Timings: $source", style = MaterialTheme.typography.bodySmall)
+        if (syncMessage != null) Text(syncMessage, style = MaterialTheme.typography.bodySmall)
+        if (stale) {
+            Text(
+                "Lyrics changed since the last sync. Sync again on the Video tab.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }

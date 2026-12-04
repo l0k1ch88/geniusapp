@@ -4,6 +4,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -11,6 +12,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.versecards.MainActivity
@@ -128,8 +130,10 @@ class EditorPlaybackBarTest {
         )
         val repository = rule.activity.appContainer.repository
         runBlocking { repository.save(project) }
-        rule.waitUntil(5_000) { rule.onAllNodesWithText(title).fetchSemanticsNodes().isNotEmpty() }
-        rule.onNodeWithText(title).performClick()
+        rule.waitUntil(5_000) { rule.onAllNodes(hasScrollAction()).fetchSemanticsNodes().isNotEmpty() }
+        // The keyed project list can keep its viewport below a newly inserted row.
+        rule.onNode(hasScrollAction()).performScrollToNode(hasText(title))
+        rule.onNodeWithText(title).assertIsDisplayed().performClick()
         rule.waitUntil(5_000) { rule.onAllNodesWithContentDescription(play).fetchSemanticsNodes().isNotEmpty() }
     }
 
