@@ -119,7 +119,19 @@ def detail(t, tasks):
     return {**summary(t), "spec": t.get("spec"), "owns": t.get("owns", []), "accept": t.get("accept"),
             "notes": (t.get("notes") or [])[-5:], "timeline": timeline[-TIMELINE_MAX:],
             "start_blocker": board.start_blocker(t, tasks) if t["status"] in board.REASSIGNABLE else None,
-            "runners": {a: runner_status(a) for a in agent_worktrees()}}
+            **start_info(t)}
+
+
+def start_info(t):
+    """Runner state of every agent, plus which agent Start would use for a kind or 'any' (or why none)."""
+    runners = all_runners()
+    if t["status"] not in board.REASSIGNABLE:
+        return {"runners": runners, "start_pick": {}}
+    picks = {}
+    for choice in ("any", "claude", "codex"):
+        agent, why = pick_runner(choice, t["id"], runners)
+        picks[choice] = {"agent": agent, "why": why}
+    return {"runners": runners, "start_pick": picks}
 
 
 def run_board(*args):
@@ -173,7 +185,52 @@ def alive_age(path):
 
 
 # ----------------------------------------------------------------------------- agent loops (Start button)
-def runner_status(agent):
+def worktree_dirty(wt):
+    """First few uncommitted paths in a worktree; empty when clean. A loop refuses to start on a dirty one."""
+    out = subprocess.run(["git", "-C", wt, "status", "--porcelain"], capture_output=True, text=True).stdout
+    return [line[3:] for line in out.splitlines() if line.strip()][:6]
+
+
+def all_runners():
+    return {a: runner_status(a, wt) for a, wt in agent_worktrees().items()}
+
+
+def last_claimers(tid):
+    """Agents that claimed tid before, most recent first."""
+    seen = []
+    for e in reversed(read_all_events()):
+        a = e.get("agent")
+        if e.get("id") == tid and e.get("ev") == "claim" and a and a not in seen:
+            seen.append(a)
+    return seen
+
+
+def pick_runner(choice, tid, runners):
+    """The agent instance Start uses for choice ('any', 'claude', 'codex' or one instance): (agent, None),
+    or (None, why). For a kind it prefers an agent that worked on the task before, then goes by name."""
+    if "-" in choice:
+        pool = [choice]
+    else:
+        pool = sorted(a for a in runners if choice == "any" or a.split("-", 1)[0] == choice)
+        before = [a for a in last_claimers(tid) if a in pool]
+        pool = before + [a for a in pool if a not in before]
+    if not pool:
+        return None, f"there is no {choice} agent worktree; create one with scripts/agents/setup.sh {choice}-1"
+    why = []
+    for a in pool:
+        r = runners.get(a)
+        if r is None:
+            why.append(f"{a} has no worktree (create it with scripts/agents/setup.sh {a})")
+        elif r["state"] != "idle":
+            why.append(f"{a} is busy (its loop is {r['state']})")
+        elif r["dirty"]:
+            why.append(f"{a}'s worktree has uncommitted changes: {' '.join(r['dirty'])}")
+        else:
+            return a, None
+    return None, "; ".join(why) if len(pool) == 1 else "no idle agent: " + "; ".join(why)
+
+
+def runner_status(agent, wt=None):
     alive, log = board.BD / "loops" / f"{agent}.alive", board.BD / "logs" / f"loop-{agent}.log"
     age = alive_age(alive)
     mine = _loops.get(agent)
@@ -189,27 +246,26 @@ def runner_status(agent):
             info = alive.read_text(encoding="utf-8", errors="replace").strip()
         except OSError:
             pass
-    return {"state": state, "info": info, "log_path": str(log), "log_tail": tail(log, 15)}
+    return {"state": state, "info": info, "log_path": str(log), "log_tail": tail(log, 15),
+            "dirty": worktree_dirty(wt) if wt and state == "idle" else []}
 
 
-def start_task(tid, agent):
-    """Pin tid to agent and run that agent's loop for this one task. Every refusal says why."""
-    if not (board.AGENT_RE.match(agent) and "-" in agent):
-        return 400, {"error": "pick one agent instance (such as claude-1), not a kind"}
+def start_task(tid, choice):
+    """Run an agent loop for this one task. choice is the task's agent: one instance, a kind or 'any';
+    for a kind or 'any' the dashboard picks an idle instance and the task stays assigned to choice.
+    Every refusal says why."""
+    if not board.AGENT_RE.match(choice):
+        return 400, {"error": f"not an agent: {choice!r}"}
     with _spawn_lock:
         stop, script = board.BD / "STOP", board.BD / "bin" / "agent-loop.sh"
         if stop.exists():
             return 409, {"error": f"STOP file present; fix the cause, then delete {stop}"}
-        wt = agent_worktrees().get(agent)
-        if not wt:
-            return 409, {"error": f"no agent worktree named {agent}; create it with scripts/agents/setup.sh {agent}"}
         if not script.exists() or not find_bash():
             return 409, {"error": f"{script} or Git Bash is missing; run scripts/agents/setup.sh"}
-        if runner_status(agent)["state"] != "idle":
-            return 409, {"error": f"{agent} is already running a loop; wait for it to finish"}
-        dirty = subprocess.run(["git", "-C", wt, "status", "--porcelain"], capture_output=True, text=True).stdout
-        if dirty.strip():
-            return 409, {"error": f"{agent}'s worktree has uncommitted changes: {' '.join(dirty.split()[:6])}"}
+        wts = agent_worktrees()
+        agent, why = pick_runner(choice, tid, {a: runner_status(a, wt) for a, wt in wts.items()})
+        if not agent:
+            return 409, {"error": f"cannot start {tid}: {why}"}
         tasks = read_tasks()
         t = next((x for x in tasks if x["id"] == tid), None)
         if t is None:
@@ -219,14 +275,15 @@ def start_task(tid, agent):
         blocker = board.start_blocker(t, tasks)
         if blocker:
             return 409, {"error": f"{tid} cannot start: {blocker}"}
-        if t.get("agent") != agent or t["status"] != "todo":  # pin first, so no other loop can take it meanwhile
-            code, msg = run_board("assign", tid, agent, "--by", "dashboard")
+        # Assign first, so only the chosen agent (or kind) can take it meanwhile. A kind or 'any' stays as chosen.
+        if t.get("agent") != choice or t["status"] != "todo":
+            code, msg = run_board("assign", tid, choice, "--by", "dashboard")
             if code:
                 return 409, {"error": msg}
-        proc = spawn(script, [agent, agent.split("-", 1)[0]], wt, board.BD / "logs" / f"loop-{agent}.log",
+        proc = spawn(script, [agent, agent.split("-", 1)[0]], wts[agent], board.BD / "logs" / f"loop-{agent}.log",
                      env={"ONLY_TASK": tid, "MAX_TASKS": "1"})
         _loops[agent] = {"proc": proc, "at": time.time(), "task": tid}
-        return 200, {"status": f"started {agent} on {tid}"}
+        return 200, {"status": f"started {agent} on {tid}", "agent": agent}
 
 
 # ----------------------------------------------------------------------------- PR watcher (merge-bot.sh)

@@ -244,14 +244,21 @@ async function toggleWatcher(enable) {
 const isInstance = a => /^(claude|codex)-/.test(a || "");
 const agentLabel = a => a === "any" ? "any agent" : (a === "claude" || a === "codex") ? `any ${a} agent` : a;
 
+// The agent instance Start would run for this choice: { agent, why }. The server picks again on Start.
+function startPick(t, sel) {
+  if (!isInstance(sel)) return (t.start_pick || {})[sel] || { agent: null, why: "no agent can be picked for this choice" };
+  const r = t.runners[sel];
+  if (!r) return { agent: null, why: `${sel} has no worktree; create it with scripts/agents/setup.sh ${sel}` };
+  if (r.state !== "idle") return { agent: null, why: `${sel} is busy (its loop is ${r.state})` };
+  if (r.dirty && r.dirty.length) return { agent: null, why: `${sel}'s worktree has uncommitted changes: ${r.dirty.join(" ")}` };
+  return { agent: sel, why: null };
+}
+
 // Why Start is not possible for this choice, or null. The server re-checks all of it.
 function startProblem(t, sel) {
-  if (!isInstance(sel)) return "To start now, pick one agent (such as claude-1). A kind or \"any agent\" only waits for a loop that is already running.";
-  const r = t.runners[sel];
-  if (!r) return `${sel} has no worktree; create it with scripts/agents/setup.sh ${sel}.`;
-  if (r.state !== "idle") return `${sel} is busy: its loop is ${r.state}.`;
   if (t.start_blocker) return `Cannot start yet: ${t.start_blocker}.`;
-  return null;
+  const p = startPick(t, sel);
+  return p.agent ? null : `Cannot start now: ${p.why}.`;
 }
 
 function runnerBlock(t, agent) {
@@ -282,20 +289,22 @@ function assignBlock(t) {
     }));
   const requeue = t.status !== "todo";
   const problem = startProblem(t, current);
+  const runner = startPick(t, current).agent;
   const msg = assignMsg[t.id];
   return h("div", {},
     h("div", { class: "assign", id: "assign" }, select,
       h("button", { class: "btn", type: "button", onclick: () => assign(t, select.value, requeue) },
         requeue ? "Assign and requeue" : "Assign"),
-      h("button", { class: "btn primary", type: "button", onclick: () => startTask(t, select.value),
-                    ...(problem ? { disabled: "", title: problem } : {}) }, "Start now")),
+      h("button", { class: "btn primary", type: "button", onclick: () => startTask(t, select.value, runner),
+                    ...(problem ? { disabled: "", title: problem } : { title: `Runs ${runner}` }) }, "Start now")),
     h("p", { class: "muted" }, requeue
       ? `The task is ${t.status} and held by ${t.claimed_by || "no one"}. Assigning puts it back in Unclaimed for the ` +
         "chosen agent; its branch and notes are kept."
       : `Now: ${agentLabel(t.agent_kind)}. Only the chosen agent (or kind) can claim it.`),
-    problem && h("p", { class: "muted" }, problem),
+    problem ? h("p", { class: "muted" }, problem)
+            : !isInstance(current) && h("p", { class: "muted" }, `Start now runs ${runner}, an idle ${agentLabel(current).replace(/^any /, "")}.`),
     msg && h("p", { class: "msg" + (msg.err ? " err" : "") }, msg.text),
-    runnerBlock(t, isInstance(current) ? current : t.claimed_by));
+    runnerBlock(t, runner || (isInstance(current) ? current : t.claimed_by)));
 }
 async function assign(t, agent, requeue) {
   if (requeue && !confirm(`Requeue ${t.id} for ${agent}? It goes back to Unclaimed; ${t.claimed_by || "the current agent"} loses it.`)) return;
@@ -306,14 +315,15 @@ async function assign(t, agent, requeue) {
   } catch (e) { assignMsg[t.id] = { text: e.message, err: true }; }
   pollDetail(t.id);
 }
-async function startTask(t, agent) {
-  if (!confirm(`Start ${t.id} with ${agent} now?\n\nThis pins the task to ${agent} and runs its agent loop in its worktree ` +
-               `for this one task. The ${agent.split("-")[0]} CLI does the work on your subscription; the loop commits ` +
+async function startTask(t, choice, runner) {
+  const pin = isInstance(choice) ? `This pins the task to ${runner}` : `The task stays assigned to ${agentLabel(choice)}`;
+  if (!confirm(`Start ${t.id} with ${runner} now?\n\n${pin} and runs ${runner}'s agent loop in its worktree ` +
+               `for this one task. The ${runner.split("-")[0]} CLI does the work on your subscription; the loop commits ` +
                "locally and hands off to the PR watcher. It never pushes or merges.")) return;
   try {
-    const r = await postJSON(`/api/tasks/${encodeURIComponent(t.id)}/start`, { agent });
+    const r = await postJSON(`/api/tasks/${encodeURIComponent(t.id)}/start`, { agent: choice });
     assignMsg[t.id] = { text: `${r.status[0].toUpperCase()}${r.status.slice(1)}. It claims the task within a few seconds.` };
-    assignChoice[t.id] = agent;
+    assignChoice[t.id] = choice;
     runnerLogOpen = true;
   } catch (e) { assignMsg[t.id] = { text: e.message, err: true }; }
   pollDetail(t.id);
