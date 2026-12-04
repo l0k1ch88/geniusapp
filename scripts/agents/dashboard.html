@@ -217,7 +217,6 @@ function renderWatcher(w) {
                               ...(blocked || watcherBusy ? { disabled: "" } : {}) }, "Enable PR watcher");
   const status = [WATCHER_TEXT[w.state] || w.state];
   if (w.last_seen && w.state !== "stopped") status.push(`heartbeat ${ago(w.last_seen)}`);
-  if (w.state === "stopped" && w.exit_code != null) status.push(`last run exited with code ${w.exit_code}`);
   const log = h("details", { ontoggle: e => { watcherLogOpen = e.target.open; } },
     h("summary", { class: "muted" }, `Watcher log (${w.log_path})`),
     h("pre", {}, w.log_tail.length ? w.log_tail.join("\n") : "No log yet. Only a watcher started from this page logs here."));
