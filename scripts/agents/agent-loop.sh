@@ -4,6 +4,10 @@
 #   cd ../myapp-wt/claude-1 && bash "$(git rev-parse --git-common-dir)/agent-board/bin/agent-loop.sh" claude-1 claude
 #   cd ../myapp-wt/codex-1  && bash "$(git rev-parse --git-common-dir)/agent-board/bin/agent-loop.sh" codex-1 codex
 #
+# Single-task mode (the dashboard's Start button): ONLY_TASK=T-016 MAX_TASKS=1 claims that task or nothing,
+# and exits instead of idling when it cannot be claimed. One loop per agent id: $BOARD_DIR/loops/<agent>.alive
+# is touched every 20 s while a loop runs, and a second loop for the same agent refuses to start.
+#
 # Division of labour: this script owns the board, git branches, commits and hand-off.
 # The LLM only reads .agent/TASK.json, edits owned files, runs Gradle, and writes .agent/RESULT.md.
 # It never pushes, never merges, never touches the board. The merge bot does integration.
@@ -13,6 +17,7 @@ KIND=${2:?usage: agent-loop.sh <agent-id> <claude|codex>}
 HERE=$(cd "$(dirname "$0")" && pwd); source "$HERE/common.sh"; WHO=$AGENT
 
 MAX_TASKS=${MAX_TASKS:-6}              # exit after N tasks; restart deliberately (runaway guard)
+ONLY_TASK=${ONLY_TASK:-}               # claim only this task id (dashboard Start); empty = any eligible task
 TASK_TIMEOUT=${TASK_TIMEOUT:-75m}
 IDLE_SLEEP=${IDLE_SLEEP:-120}
 LIMIT_SLEEP=${LIMIT_SLEEP:-1800}       # back-off after a subscription usage-limit message
@@ -44,7 +49,11 @@ run_agent() {  # $1 = rw|ro, $2 = prompt. Final message -> .agent/out.md, transc
 # One activity line on the dashboard (board.py progress). Best effort: never fails the run.
 act() { board progress "$1" --agent "$AGENT" --action "$2" >/dev/null 2>&1 || true; }
 
-hit_limit() { grep -qiE "$LIMIT_RE" .agent/run.log .agent/out.md 2>/dev/null; }
+# A usage limit is the CLI's own error, printed at the very end of the run. Look only there: Codex's run.log is
+# the whole transcript, so text from files the agent read (an API doc's HTTP 429 "rate limit" row) used to match.
+LIMIT_TAIL=${LIMIT_TAIL:-25}
+limit_line() { { tail -n "$LIMIT_TAIL" .agent/run.log; cat .agent/out.md; } 2>/dev/null | grep -m1 -iE "$LIMIT_RE"; }
+hit_limit() { [[ -n $(limit_line) ]]; }
 
 checkout_task_branch() {  # $1 = branch. Reuse bot-rebased remote, else local, else new from main.
   local br=$1
@@ -92,8 +101,9 @@ $extra"
   fi
   local commits; commits=$(git rev-list --count origin/main..HEAD)
 
-  if hit_limit && [[ $status != done ]]; then
-    board set "$id" paused --agent "$AGENT" --note "runner: usage limit hit; work so far is committed on $br" >/dev/null
+  # The agent's own verdict wins: only a run that wrote no STATUS can have been cut off by a limit.
+  if [[ -z $status ]] && hit_limit; then
+    board set "$id" paused --agent "$AGENT" --note "runner: usage limit hit (matched: $(limit_line | cut -c1-200)); work so far is committed on $br" >/dev/null
     log "usage limit; sleeping ${LIMIT_SLEEP}s"; sleep "$LIMIT_SLEEP"; return
   fi
   if [[ $status == blocked ]]; then
@@ -138,15 +148,28 @@ Reply with: first line 'VERDICT: LGTM' or 'VERDICT: CHANGES SUGGESTED' or 'VERDI
   fi
 }
 
+LOOP_ALIVE=$BOARD_DIR/loops/$AGENT.alive; mkdir -p "$BOARD_DIR/loops"
+if [[ -n $(find "$LOOP_ALIVE" -mmin -1 2>/dev/null) ]]; then
+  log "another loop for $AGENT is running ($(head -n 1 "$LOOP_ALIVE")); exiting"; exit 0
+fi
+echo "pid=$$ started=$(date -u +%FT%TZ) worktree=$(pwd) only=${ONLY_TASK:--}" > "$LOOP_ALIVE"
+( while kill -0 $$ 2>/dev/null; do touch "$LOOP_ALIVE"; sleep 20; done ) & alive_pid=$!
+hb=""
+cleanup() { kill "$alive_pid" 2>/dev/null; [[ -n $hb ]] && kill "$hb" 2>/dev/null; rm -f "$LOOP_ALIVE"; }
+trap cleanup EXIT
+
 n=0
-log "loop up (kind=$KIND, max $MAX_TASKS tasks, board $BOARD_DIR)"
+log "loop up (kind=$KIND, max $MAX_TASKS tasks${ONLY_TASK:+, only $ONLY_TASK}, board $BOARD_DIR)"
 while (( n < MAX_TASKS )); do
   [[ -f $STOP ]] && { log "STOP file present: $(head -n 2 "$STOP" | tr '\n' ' '). Exiting."; exit 0; }
   if [[ -n $(git status --porcelain) ]]; then log "worktree is dirty; refusing to claim"; git status --short; exit 1; fi
   git fetch -q --prune origin || { log "fetch failed"; sleep "$IDLE_SLEEP"; continue; }
-  id=$(board claim --agent "$AGENT" --kind "$KIND"); rc=$?
-  if (( rc == 3 )); then sleep "$IDLE_SLEEP"; continue; fi
-  (( rc == 0 )) || { log "claim failed (rc=$rc)"; exit 1; }
+  id=$(board claim --agent "$AGENT" --kind "$KIND" ${ONLY_TASK:+--only "$ONLY_TASK"} 2> .agent/claim.err); rc=$?
+  if (( rc == 3 )); then
+    [[ -n $ONLY_TASK ]] && { log "$(sed 's/^board: //' .agent/claim.err); exiting"; exit 0; }
+    sleep "$IDLE_SLEEP"; continue
+  fi
+  (( rc == 0 )) || { log "claim failed (rc=$rc): $(cat .agent/claim.err 2>/dev/null)"; exit 1; }
   board get "$id" > .agent/TASK.json; rm -f .agent/RESULT.md .agent/PROGRESS .agent/.progress-sent
   # Read by the PreToolUse hook in claude-agent-settings.json, which logs each command to the dashboard.
   export BOARD_TASK=$id BOARD_AGENT=$AGENT BOARD_PY=$PY
@@ -158,9 +181,8 @@ while (( n < MAX_TASKS )); do
         touch .agent/.progress-sent
         board progress "$id" --agent "$AGENT" --from-file .agent/PROGRESS >/dev/null 2>&1; fi
       (( k % 20 == 0 )) && { board heartbeat "$id" --agent "$AGENT" >/dev/null 2>&1 || exit 0; }; done ) & hb=$!
-  trap 'kill "$hb" 2>/dev/null' EXIT
   if [[ $(board get "$id" --field type) == review ]]; then run_review "$id"; else run_code "$id"; fi
-  kill "$hb" 2>/dev/null; wait "$hb" 2>/dev/null
+  kill "$hb" 2>/dev/null; wait "$hb" 2>/dev/null; hb=""
   git switch -q --detach 2>/dev/null   # free the branch for the bot and for whoever reworks it
   n=$((n + 1))
 done

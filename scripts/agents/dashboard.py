@@ -8,6 +8,8 @@ Serves dashboard.html plus JSON endpoints built from board.py's own load():
                                 the agents a task can be assigned to, and the PR watcher's state
   GET  /api/tasks/<id>          one task with a merged timeline (events.jsonl + the task's activity log)
   POST /api/tasks/<id>/assign   {"agent": "claude-1"}  runs `board.py assign` (same checks as the CLI)
+  POST /api/tasks/<id>/start    {"agent": "claude-1"}  pins the task to that agent and starts its agent-loop.sh
+                                in its worktree for this one task (ONLY_TASK=<id> MAX_TASKS=1)
   POST /api/watcher             {"enabled": true|false} starts merge-bot.sh / asks it to stop gracefully
 Writes go through board.py or the watcher's files only. Every request must come to a localhost Host name, and
 every POST must carry the per-run token embedded in the page, so other web pages cannot drive it.
@@ -88,8 +90,8 @@ def describe_event(e):
 
 
 def known_agents(tasks):
-    """Choices for 'assign': any, each kind, and every agent instance the board has actually seen."""
-    seen = {t.get("claimed_by") for t in tasks} | {t.get("agent") for t in tasks}
+    """Choices for 'assign': any, each kind, and every agent instance the board has seen or has a worktree."""
+    seen = {t.get("claimed_by") for t in tasks} | {t.get("agent") for t in tasks} | set(agent_worktrees())
     seen |= {e.get("agent") for e in read_all_events() if e.get("ev") == "claim"}
     instances = sorted(x for x in seen if x and "-" in x and board.AGENT_RE.match(x))
     return ["any", "claude", "codex", *instances]
@@ -109,13 +111,15 @@ def summary(t):
     }
 
 
-def detail(t):
+def detail(t, tasks):
     timeline = [{"at": e["at"], "by": e.get("agent") or e.get("by") or "board", "kind": "board",
                  "text": describe_event(e)} for e in read_all_events() if e.get("id") == t["id"] and e.get("at")]
     timeline += t.get("activity") or []
     timeline.sort(key=lambda x: x["at"])  # ISO-8601 UTC strings sort chronologically
     return {**summary(t), "spec": t.get("spec"), "owns": t.get("owns", []), "accept": t.get("accept"),
-            "notes": (t.get("notes") or [])[-5:], "timeline": timeline[-TIMELINE_MAX:]}
+            "notes": (t.get("notes") or [])[-5:], "timeline": timeline[-TIMELINE_MAX:],
+            "start_blocker": board.start_blocker(t, tasks) if t["status"] in board.REASSIGNABLE else None,
+            "runners": {a: runner_status(a) for a in agent_worktrees()}}
 
 
 def run_board(*args):
@@ -125,12 +129,107 @@ def run_board(*args):
     return r.returncode, (r.stdout if r.returncode == 0 else r.stderr).strip().removeprefix("board: ")
 
 
-# ----------------------------------------------------------------------------- PR watcher (merge-bot.sh)
-ALIVE_FRESH_S = 90     # merge-bot touches watcher.alive every 20 s
-START_GRACE_S = 60     # how long a just-spawned bot may take to write its first heartbeat
-_spawn = {"proc": None, "at": 0.0}
+# ----------------------------------------------------------------------------- processes this page starts
+ALIVE_FRESH_S = 90     # merge-bot and agent-loop touch their .alive file every 20 s
+START_GRACE_S = 60     # how long a just-spawned script may take to write its first heartbeat
+_spawn = {"proc": None, "at": 0.0}   # the PR watcher
+_loops = {}                          # agent id -> {"proc", "at", "task"} for loops started from here
 _spawn_lock = threading.Lock()
 BOT_WORKTREE = None    # set in main()
+
+
+def worktrees():
+    """name -> path of this repo's worktrees; setup.sh names them bot, claude-1, codex-1, ..."""
+    r = subprocess.run(["git", "worktree", "list", "--porcelain"], capture_output=True, text=True)
+    return {Path(line[9:]).name: line[9:] for line in r.stdout.splitlines() if line.startswith("worktree ")}
+
+
+def agent_worktrees():
+    """Agent instance -> worktree: only the ones setup.sh made, which sit next to the 'bot' worktree.
+    Other checkouts (e.g. .claude/worktrees/codex-handoff-...) may have agent-like names but are not agents."""
+    wts = worktrees()
+    home = Path(wts["bot"]).parent if "bot" in wts else None
+    return {name: path for name, path in wts.items()
+            if "-" in name and board.AGENT_RE.match(name) and home is not None and Path(path).parent == home}
+
+
+def spawn(script, args, cwd, log, env=None):
+    """Start a board script with Git Bash, detached, appending to log. It outlives the dashboard on purpose."""
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("ab") as f:
+        f.write(f"\n=== started from the dashboard at {board.iso(board.now())} in {cwd}\n".encode())
+        f.flush()
+        detach = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW}
+                  if os.name == "nt" else {"start_new_session": True})
+        return subprocess.Popen([find_bash(), str(script), *args], cwd=cwd, stdin=subprocess.DEVNULL, stdout=f,
+                                stderr=subprocess.STDOUT, env={**os.environ, **(env or {})}, **detach)
+
+
+def alive_age(path):
+    try:
+        return time.time() - path.stat().st_mtime
+    except OSError:
+        return None
+
+
+# ----------------------------------------------------------------------------- agent loops (Start button)
+def runner_status(agent):
+    alive, log = board.BD / "loops" / f"{agent}.alive", board.BD / "logs" / f"loop-{agent}.log"
+    age = alive_age(alive)
+    mine = _loops.get(agent)
+    if age is not None and age < ALIVE_FRESH_S:
+        state = "running"
+    elif mine and mine["proc"].poll() is None and time.time() - mine["at"] < START_GRACE_S:
+        state = "starting"
+    else:
+        state = "idle"
+    info = ""
+    if state == "running":
+        try:
+            info = alive.read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            pass
+    return {"state": state, "info": info, "log_path": str(log), "log_tail": tail(log, 15)}
+
+
+def start_task(tid, agent):
+    """Pin tid to agent and run that agent's loop for this one task. Every refusal says why."""
+    if not (board.AGENT_RE.match(agent) and "-" in agent):
+        return 400, {"error": "pick one agent instance (such as claude-1), not a kind"}
+    with _spawn_lock:
+        stop, script = board.BD / "STOP", board.BD / "bin" / "agent-loop.sh"
+        if stop.exists():
+            return 409, {"error": f"STOP file present; fix the cause, then delete {stop}"}
+        wt = agent_worktrees().get(agent)
+        if not wt:
+            return 409, {"error": f"no agent worktree named {agent}; create it with scripts/agents/setup.sh {agent}"}
+        if not script.exists() or not find_bash():
+            return 409, {"error": f"{script} or Git Bash is missing; run scripts/agents/setup.sh"}
+        if runner_status(agent)["state"] != "idle":
+            return 409, {"error": f"{agent} is already running a loop; wait for it to finish"}
+        dirty = subprocess.run(["git", "-C", wt, "status", "--porcelain"], capture_output=True, text=True).stdout
+        if dirty.strip():
+            return 409, {"error": f"{agent}'s worktree has uncommitted changes: {' '.join(dirty.split()[:6])}"}
+        tasks = read_tasks()
+        t = next((x for x in tasks if x["id"] == tid), None)
+        if t is None:
+            return 404, {"error": f"no task {tid}"}
+        if t["status"] not in board.REASSIGNABLE:
+            return 409, {"error": f"{tid} is {t['status']}; only an unclaimed or idle task can be started"}
+        blocker = board.start_blocker(t, tasks)
+        if blocker:
+            return 409, {"error": f"{tid} cannot start: {blocker}"}
+        if t.get("agent") != agent or t["status"] != "todo":  # pin first, so no other loop can take it meanwhile
+            code, msg = run_board("assign", tid, agent, "--by", "dashboard")
+            if code:
+                return 409, {"error": msg}
+        proc = spawn(script, [agent, agent.split("-", 1)[0]], wt, board.BD / "logs" / f"loop-{agent}.log",
+                     env={"ONLY_TASK": tid, "MAX_TASKS": "1"})
+        _loops[agent] = {"proc": proc, "at": time.time(), "task": tid}
+        return 200, {"status": f"started {agent} on {tid}"}
+
+
+# ----------------------------------------------------------------------------- PR watcher (merge-bot.sh)
 
 
 def watcher_paths():
@@ -150,15 +249,6 @@ def find_bash():
     return shutil.which("bash")
 
 
-def find_bot_worktree():
-    """The worktree setup.sh made for the bot: <...>-wt/bot."""
-    r = subprocess.run(["git", "worktree", "list", "--porcelain"], capture_output=True, text=True)
-    for line in r.stdout.splitlines():
-        if line.startswith("worktree ") and Path(line[9:]).name == "bot":
-            return line[9:]
-    return None
-
-
 def tail(path, n=20):
     try:
         with path.open("rb") as f:
@@ -170,7 +260,7 @@ def tail(path, n=20):
 
 def watcher_status():
     off, alive, stop, log, script = watcher_paths()
-    age = time.time() - alive.stat().st_mtime if alive.exists() else None
+    age = alive_age(alive)
     running = age is not None and age < ALIVE_FRESH_S
     enabled = not off.exists()
     proc = _spawn["proc"]
@@ -217,15 +307,7 @@ def set_watcher(enabled):
             return 200, st
         if st["problem"]:
             return 409, {"error": st["problem"]}
-        log.parent.mkdir(parents=True, exist_ok=True)
-        with log.open("ab") as f:
-            f.write(f"\n=== started from the dashboard at {board.iso(board.now())} in {BOT_WORKTREE}\n".encode())
-            f.flush()
-            detach = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW}
-                      if os.name == "nt" else {"start_new_session": True})
-            # Outlives the dashboard on purpose. Runs the installed copy, like a bot started from a terminal.
-            _spawn["proc"] = subprocess.Popen([find_bash(), str(script)], cwd=BOT_WORKTREE, stdin=subprocess.DEVNULL,
-                                              stdout=f, stderr=subprocess.STDOUT, **detach)
+        _spawn["proc"] = spawn(script, [], BOT_WORKTREE, log)  # the installed copy, as from a terminal
         _spawn["at"] = time.time()
         return 200, watcher_status()
 
@@ -261,10 +343,11 @@ class Handler(BaseHTTPRequestHandler):
                     "tasks": [summary(t) for t in tasks]})
             if path.startswith("/api/tasks/"):
                 tid = unquote(path[len("/api/tasks/"):])
-                task = next((t for t in read_tasks() if t["id"] == tid), None)
+                tasks = read_tasks()
+                task = next((t for t in tasks if t["id"] == tid), None)
                 if task is None:
                     return self.send_json(404, {"error": f"no task {tid}"})
-                return self.send_json(200, {"generated_at": board.iso(board.now()), "task": detail(task)})
+                return self.send_json(200, {"generated_at": board.iso(board.now()), "task": detail(task, tasks)})
             self.send_json(404, {"error": "not found"})
         except (OSError, ValueError) as e:  # board file mid-replace on Windows, or unreadable JSON
             self.send_json(503, {"error": f"board unavailable: {e}"})
@@ -282,6 +365,10 @@ class Handler(BaseHTTPRequestHandler):
                 tid = unquote(path[len("/api/tasks/"):-len("/assign")])
                 code, msg = run_board("assign", tid, str(body.get("agent", "")), "--by", "dashboard")
                 return self.send_json(200 if code == 0 else 409, {"status": msg} if code == 0 else {"error": msg})
+            if path.startswith("/api/tasks/") and path.endswith("/start"):
+                tid = unquote(path[len("/api/tasks/"):-len("/start")])
+                code, out = start_task(tid, str(body.get("agent", "")))
+                return self.send_json(code, out)
             if path == "/api/watcher":
                 code, out = set_watcher(bool(body.get("enabled")))
                 return self.send_json(code, out)
@@ -315,7 +402,7 @@ def main():
         os.environ["BOARD_DIR"] = a.board_dir  # also inherited by a merge-bot started from here
     global board, BOT_WORKTREE
     import board  # noqa: E402,F811
-    BOT_WORKTREE = a.bot_worktree or find_bot_worktree()
+    BOT_WORKTREE = a.bot_worktree or worktrees().get("bot")
     Handler.allowed_hosts = {f"{h}:{a.port}" for h in ("127.0.0.1", "localhost", "[::1]", a.host)}
     server = ThreadingHTTPServer((a.host, a.port), Handler)
     print(f"dashboard: http://{a.host}:{a.port}/  (board {board.DB}, bot worktree {BOT_WORKTREE or 'not found'})")
