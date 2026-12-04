@@ -4,8 +4,12 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.versecards.AppContainer
+import app.versecards.beat.BeatAnalysisState
 import app.versecards.data.ProjectSession
 import app.versecards.lyrics.CardGenerator
+import app.versecards.lyrics.ImportedLyrics
+import app.versecards.lyrics.SelectionPlacement
+import app.versecards.lyrics.SongMatch
 import app.versecards.model.AspectRatio
 import app.versecards.model.Background
 import app.versecards.model.Card
@@ -14,19 +18,30 @@ import app.versecards.model.GuideSettings
 import app.versecards.model.Project
 import app.versecards.model.SplitMode
 import app.versecards.model.SplitSettings
+import app.versecards.model.SyncedLyrics
+import app.versecards.model.TimingSource
 import app.versecards.model.VideoLayout
 import app.versecards.model.VideoSettings
-import app.versecards.lyrics.SelectionPlacement
 import app.versecards.render.CardIssues
+import app.versecards.sync.CardTimingMapper
+import app.versecards.sync.LrcDocument
+import app.versecards.sync.LrclibError
+import app.versecards.sync.LyricsSignature
+import app.versecards.sync.SyncState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -38,6 +53,32 @@ sealed interface LoadState {
     data object Loading : LoadState
     data object NotFound : LoadState
     data object Ready : LoadState
+}
+
+sealed interface ImportSearchState {
+    data object Idle : ImportSearchState
+    data object Searching : ImportSearchState
+    data class Results(val matches: List<SongMatch>) : ImportSearchState
+    data object Empty : ImportSearchState
+    data class Error(val message: String) : ImportSearchState
+}
+
+internal sealed interface LyricsPickState {
+    data object Idle : LyricsPickState
+    data object Loading : LyricsPickState
+    data class Preview(val match: SongMatch, val imported: ImportedLyrics) : LyricsPickState
+    data class Error(val match: SongMatch, val message: String) : LyricsPickState
+    data class Imported(val regenerate: Boolean) : LyricsPickState
+}
+
+private const val MAX_CACHED_LRC_BYTES = 256 * 1024
+
+private fun capImportedLrc(lrc: String): String {
+    val bytes = lrc.encodeToByteArray()
+    if (bytes.size <= MAX_CACHED_LRC_BYTES) return lrc
+    // A complete line boundary preserves both UTF-8 and the text used by the timing mapper.
+    val end = (MAX_CACHED_LRC_BYTES - 1 downTo 0).firstOrNull { bytes[it] == 10.toByte() || bytes[it] == 13.toByte() }
+    return if (end == null) "" else bytes.decodeToString(endIndex = end)
 }
 
 /**
@@ -61,6 +102,25 @@ class ProjectViewModel(private val projectId: String, private val container: App
     val undoLabel: StateFlow<String?> = session
         .flatMapLatest { it?.undoLabel ?: flowOf(null) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    val syncState: StateFlow<SyncState> = container.syncManager.status
+        .map { it[projectId] ?: SyncState.Idle }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, SyncState.Idle)
+
+    val beatState: StateFlow<BeatAnalysisState> = container.beatAnalysisManager.status
+        .map { it[projectId] ?: BeatAnalysisState.Idle }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, BeatAnalysisState.Idle)
+
+    val lyricsProviders get() = container.lyricsProviders
+
+    private val _importSearch = MutableStateFlow<ImportSearchState>(ImportSearchState.Idle)
+    val importSearch: StateFlow<ImportSearchState> = _importSearch.asStateFlow()
+    private val _lyricsPick = MutableStateFlow<LyricsPickState>(LyricsPickState.Idle)
+    internal val lyricsPick: StateFlow<LyricsPickState> = _lyricsPick.asStateFlow()
+    private var lyricsRequest: Job? = null
+
+    private val _lyricsFieldRevision = MutableStateFlow(0)
+    val lyricsFieldRevision: StateFlow<Int> = _lyricsFieldRevision.asStateFlow()
 
     private val _messages = Channel<UiMessage>(Channel.BUFFERED)
     val messages: Flow<UiMessage> = _messages.receiveAsFlow()
@@ -94,8 +154,15 @@ class ProjectViewModel(private val projectId: String, private val container: App
     fun flush() { session.value?.flush() }
 
     fun undo() {
+        val before = current()
         when (val r = session.value?.undo()) {
-            is ProjectSession.UndoResult.Undone -> message("Undid: ${r.label}")
+            is ProjectSession.UndoResult.Undone -> {
+                val after = current()
+                if (after?.lyrics != before?.lyrics || after?.title != before?.title || after?.artist != before?.artist) {
+                    _lyricsFieldRevision.value++
+                }
+                message("Undid: ${r.label}")
+            }
             is ProjectSession.UndoResult.Blocked -> message("Can't undo \"${r.label}\": that part was edited afterwards, and undoing would discard those edits.")
             else -> Unit
         }
@@ -106,6 +173,87 @@ class ProjectViewModel(private val projectId: String, private val container: App
     fun setTitle(value: String) = edit { it.copy(title = value) }
     fun setArtist(value: String) = edit { it.copy(artist = value) }
     fun setLyrics(value: String) = edit { it.copy(lyrics = value) }
+
+    fun searchLyrics(title: String, artist: String) {
+        val provider = lyricsProviders.firstOrNull() ?: return
+        if (title.isBlank() && artist.isBlank()) return
+        closeLyricsPreview()
+        _importSearch.value = ImportSearchState.Searching
+        lyricsRequest = viewModelScope.launch {
+            val result = provider.search(title, artist)
+            ensureActive()
+            _importSearch.value = result.fold(
+                onSuccess = { if (it.isEmpty()) ImportSearchState.Empty else ImportSearchState.Results(it) },
+                onFailure = { ImportSearchState.Error(lyricsServiceMessage(it)) },
+            )
+        }
+    }
+
+    fun cancelLyricsSearch() {
+        closeLyricsPreview()
+        _importSearch.value = ImportSearchState.Idle
+    }
+
+    internal fun closeLyricsPreview() {
+        lyricsRequest?.cancel()
+        lyricsRequest = null
+        _lyricsPick.value = LyricsPickState.Idle
+    }
+
+    internal fun previewLyrics(match: SongMatch) = fetchLyrics(match, usePreview = false) {
+        _lyricsPick.value = LyricsPickState.Preview(match, it)
+    }
+
+    fun importLyrics(match: SongMatch) = fetchLyrics(match, usePreview = true) { imported ->
+        val p = current() ?: return@fetchLyrics
+        val lyrics = imported.lyrics
+        val synced = imported.syncedLrc?.let(::capImportedLrc)?.takeIf { it.isNotEmpty() }?.let {
+            SyncedLyrics(it, TimingSource.LRCLIB, LyricsSignature.of(lyrics), createdAt = System.currentTimeMillis())
+        }
+        edit("import lyrics") {
+            it.copy(
+                title = it.title.ifBlank { imported.title },
+                artist = it.artist.ifBlank { imported.artist },
+                lyrics = lyrics,
+                lyricsOrigin = imported.origin,
+                syncedLyrics = synced,
+            )
+        }
+        _lyricsFieldRevision.value++
+        val regenerate = p.cards.isNotEmpty()
+        if (regenerate) message("Lyrics imported. Regenerate cards to use them.", undoable = true)
+        else generateCards()
+        _lyricsPick.value = LyricsPickState.Imported(regenerate)
+    }
+
+    private fun fetchLyrics(match: SongMatch, usePreview: Boolean, onFetched: (ImportedLyrics) -> Unit) {
+        if (match.instrumental || _lyricsPick.value == LyricsPickState.Loading) return
+        val provider = lyricsProviders.firstOrNull() ?: return
+        val preview = (_lyricsPick.value as? LyricsPickState.Preview)?.takeIf { usePreview && it.match == match }
+        _lyricsPick.value = LyricsPickState.Loading
+        lyricsRequest = viewModelScope.launch {
+            val result = preview?.let { Result.success(it.imported) } ?: provider.fetchLyrics(match)
+            ensureActive()
+            val imported = result.getOrElse {
+                _lyricsPick.value = LyricsPickState.Error(match, lyricsServiceMessage(it))
+                return@launch
+            }
+            val lyrics = imported.lyrics.ifBlank { imported.syncedLrc?.let { LrcDocument.parse(it).toPlainLyrics() }.orEmpty() }
+            if (lyrics.isBlank()) {
+                _lyricsPick.value = LyricsPickState.Error(match, "This result has no lyrics.")
+            } else {
+                onFetched(imported.copy(lyrics = lyrics))
+            }
+        }
+    }
+
+    private fun lyricsServiceMessage(error: Throwable): String = when (error) {
+        is CancellationException -> throw error
+        LrclibError.Offline -> "You're offline. Lyrics search needs a connection."
+        is LrclibError.Busy -> "LRCLIB is busy. Try again shortly."
+        LrclibError.NotFound -> "This result is no longer available."
+        else -> "Couldn't load lyrics from LRCLIB. Try again."
+    }
 
     fun setSplitMode(mode: SplitMode) = edit { p ->
         val settings = p.splitSettings
@@ -152,10 +300,28 @@ class ProjectViewModel(private val projectId: String, private val container: App
         }
         val texts = CardGenerator.generate(p.lyrics, p.splitSettings)
         val replacing = p.cards.isNotEmpty()
-        edit(if (replacing) "regenerate cards" else null) {
-            it.copy(cards = ops.fromLines(texts), generatedSignature = it.currentSignature, cardsEditedSinceGeneration = false, video = it.video.copy(cardTimings = emptyMap()))
+        val generated = p.copy(
+            cards = ops.fromLines(texts),
+            generatedSignature = p.currentSignature,
+            cardsEditedSinceGeneration = false,
+        )
+        val synced = p.syncedLyrics?.takeIf {
+            it.lyricsSignature == LyricsSignature.of(p.lyrics) &&
+                (it.source != TimingSource.ALIGNMENT || it.audioFileName == p.video.audioFileName)
         }
-        message("Created ${texts.size} cards", undoable = replacing)
+        val timings = synced?.let {
+            val alignment = CardTimingMapper.alignLines(p.lyrics, LrcDocument.parse(it.lrc).lyricLines)
+            CardTimingMapper.map(generated, alignment.lineTimes, p.video.syncLeadMs).timings
+        }
+        edit(if (replacing) "regenerate cards" else null) {
+            generated.copy(video = p.video.copy(
+                cardTimings = timings.orEmpty(),
+                timingSource = synced?.source ?: TimingSource.NONE,
+                unsnappedCardIds = emptySet(),
+            ))
+        }
+        val created = "Created ${texts.size} cards"
+        message(if (timings == null) created else "$created. Timed ${timings.size} from synced lyrics.", undoable = replacing)
         return true
     }
 

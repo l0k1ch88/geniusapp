@@ -15,7 +15,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CloudDownload
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -35,9 +34,9 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.versecards.lyrics.CardGenerator
 import app.versecards.lyrics.LyricsParser
-import app.versecards.lyrics.LyricsProviders
 import app.versecards.model.Project
 import app.versecards.model.SplitMode
 import app.versecards.model.SplitSettings
@@ -51,18 +50,18 @@ import app.versecards.ui.components.SwitchRow
 @Composable
 fun SongTab(project: Project, vm: ProjectViewModel, onGenerated: () -> Unit, onEditBreaks: () -> Unit) {
     var confirmRegenerate by rememberSaveable { mutableStateOf(false) }
-    var showImportInfo by rememberSaveable { mutableStateOf(false) }
+    var showImport by rememberSaveable(project.id) { mutableStateOf(false) }
+    val lyricsRevision by vm.lyricsFieldRevision.collectAsStateWithLifecycle()
     val stanzas = remember(project.lyrics) { LyricsParser.parse(project.lyrics) }
     val lineCount = stanzas.sumOf { it.lines.size }
     val stanzaCount = stanzas.count { it.lines.isNotEmpty() }
     val labelCount = stanzas.count { it.label != null }
     val previewCount = remember(project.lyrics, project.splitSettings) { CardGenerator.generate(project.lyrics, project.splitSettings).size }
     val settings = project.splitSettings
-    // Local field state: only these fields write title/artist/lyrics, so they never need re-syncing,
-    // and typing never races the asynchronously collected project state.
-    var title by rememberSaveable(project.id, stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue(project.title)) }
-    var artist by rememberSaveable(project.id, stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue(project.artist)) }
-    var lyrics by rememberSaveable(project.id, stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue(project.lyrics)) }
+    // Keep selection and typing local. Import and undo advance the revision to refresh the fields.
+    var title by rememberSaveable(project.id, lyricsRevision, stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue(project.title)) }
+    var artist by rememberSaveable(project.id, lyricsRevision, stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue(project.artist)) }
+    var lyrics by rememberSaveable(project.id, lyricsRevision, stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue(project.lyrics)) }
 
     fun generate() {
         if (vm.generateCards()) onGenerated()
@@ -113,10 +112,12 @@ fun SongTab(project: Project, vm: ProjectViewModel, onGenerated: () -> Unit, onE
             enabled = !lyrics.selection.collapsed,
             modifier = Modifier.fillMaxWidth(),
         ) { Text("Make card from selection") }
-        TextButton(onClick = { showImportInfo = true }) {
-            Icon(Icons.Filled.CloudDownload, contentDescription = null)
-            Spacer(Modifier.padding(4.dp))
-            Text("Import lyrics from a service…")
+        if (vm.lyricsProviders.isNotEmpty()) {
+            TextButton(onClick = { showImport = true }) {
+                Icon(Icons.Filled.CloudDownload, contentDescription = null)
+                Spacer(Modifier.padding(4.dp))
+                Text("Import lyrics from a service…")
+            }
         }
 
         SectionHeader("Cards")
@@ -194,12 +195,18 @@ fun SongTab(project: Project, vm: ProjectViewModel, onGenerated: () -> Unit, onE
             onDismiss = { confirmRegenerate = false },
         )
     }
-    if (showImportInfo) {
-        AlertDialog(
-            onDismissRequest = { showImportInfo = false },
-            title = { Text("Lyrics import") },
-            text = { Text(LyricsProviders.UNAVAILABLE_EXPLANATION) },
-            confirmButton = { TextButton(onClick = { showImportInfo = false }) { Text("OK") } },
+    if (showImport && vm.lyricsProviders.isNotEmpty()) {
+        LyricsImportDialog(
+            initialTitle = title.text,
+            initialArtist = artist.text,
+            hasLyrics = lyrics.text.isNotBlank(),
+            audioDurationMs = project.video.audioDurationMs.takeIf { project.video.audioFileName != null && it > 0 },
+            vm = vm,
+            onDismiss = { showImport = false },
+            onImported = { regenerate ->
+                showImport = false
+                confirmRegenerate = regenerate
+            },
         )
     }
 }
