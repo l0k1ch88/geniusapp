@@ -179,6 +179,8 @@ internal object UndoMerge {
         Field({ it.title }, { p, v -> p.copy(title = v as String) }),
         Field({ it.artist }, { p, v -> p.copy(artist = v as String) }),
         Field({ it.lyrics }, { p, v -> p.copy(lyrics = v as String) }),
+        Field({ it.lyricsOrigin }, { p, v -> p.copy(lyricsOrigin = v as app.versecards.model.LyricsOrigin?) }),
+        Field({ it.syncedLyrics }, { p, v -> p.copy(syncedLyrics = v as app.versecards.model.SyncedLyrics?) }),
         Field({ it.splitSettings }, { p, v -> p.copy(splitSettings = v as app.versecards.model.SplitSettings) }),
         Field({ it.cards }, { p, v -> p.copy(cards = v as List<app.versecards.model.Card>) }),
         Field({ it.generatedSignature }, { p, v -> p.copy(generatedSignature = v as String?) }),
