@@ -2,10 +2,12 @@ package app.versecards.ui.editor
 
 import android.content.ClipData
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -27,6 +29,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -37,6 +40,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -44,20 +48,28 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.versecards.export.ExportNaming
 import app.versecards.export.ExportStatus
 import app.versecards.export.ExportTarget
+import app.versecards.export.TimingSheet
 import app.versecards.model.Background
 import app.versecards.model.Project
 import app.versecards.render.CardAnalyzer
 import app.versecards.render.CardIssues
 import app.versecards.ui.ProjectViewModel
 import app.versecards.ui.components.BackgroundState
+import app.versecards.ui.components.CardCanvas
 import app.versecards.ui.components.NoticeCard
 import app.versecards.ui.components.SectionHeader
+import app.versecards.ui.components.bitmap
 import app.versecards.ui.components.rememberBackgroundState
+import app.versecards.ui.playback.LocalEditorPlayback
+import app.versecards.video.PlaybackCues
+import app.versecards.video.VideoTimeline
 
 @Composable
 fun ExportTab(project: Project, issues: Map<String, CardIssues>, vm: ProjectViewModel, onOpenCard: (String) -> Unit, onGoToDesign: () -> Unit) {
@@ -68,6 +80,8 @@ fun ExportTab(project: Project, issues: Map<String, CardIssues>, vm: ProjectView
     var lastTarget by rememberSaveable { mutableStateOf<ExportTarget?>(null) }
 
     val total = project.cards.size
+    val playback = LocalEditorPlayback.current
+    val includesTimingSheet = remember(project.cards, project.video) { TimingSheet.rows(project).isNotEmpty() }
     val overflowIndices = project.cards.mapIndexedNotNull { i, c -> if (issues[c.id]?.overflow == true) i else null }
     val blankIndices = project.cards.mapIndexedNotNull { i, c -> if (c.isBlank) i else null }
     val outsideGuideCount = project.cards.count { issues[it.id]?.outsideGuides == true }
@@ -112,9 +126,9 @@ fun ExportTab(project: Project, issues: Map<String, CardIssues>, vm: ProjectView
                 Text("$total PNG images", style = MaterialTheme.typography.titleLarge)
                 Text("${project.aspectRatio.widthPx} × ${project.aspectRatio.heightPx} px (${project.aspectRatio.label})", style = MaterialTheme.typography.bodyMedium)
                 if (total > 0) {
-                    val names = ExportNaming.allFileNames(total)
                     Text(
-                        "Named in playback order: ${names.first()}" + if (total > 1) " … ${names.last()}" else "",
+                        "Named in playback order: ${ExportNaming.fileName(0, total)}" +
+                            if (total > 1) " … ${ExportNaming.fileName(total - 1, total)}" else "",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -134,7 +148,22 @@ fun ExportTab(project: Project, issues: Map<String, CardIssues>, vm: ProjectView
             return@Column
         }
 
+        if (playback?.hasPosition?.value == true) {
+            val index = playback.activeCardIndex.value
+            val songRange = PlaybackCues.cardSongRange(playback.timeline.value, index)
+            if (index in project.cards.indices && songRange != null) {
+                ActiveExportCard(project, index, songRange, bgState.bitmap)
+            }
+        }
         SectionHeader("Before you export")
+        if (includesTimingSheet) {
+            Text(
+                "Includes timings.csv and timings.lrc for your video editor.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(bottom = 4.dp),
+            )
+        }
         if (overflowIndices.isEmpty() && blankIndices.isEmpty() && !backgroundMissing && outsideGuideCount == 0) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
@@ -205,6 +234,31 @@ fun ExportTab(project: Project, issues: Map<String, CardIssues>, vm: ProjectView
                 }) { Text("Fix cards") }
             },
         )
+    }
+}
+
+@Composable
+private fun ActiveExportCard(project: Project, index: Int, songRange: LongRange, background: Bitmap?) {
+    val colors = MaterialTheme.colorScheme
+    val filename = ExportNaming.fileName(index, project.cards.size)
+    val start = VideoTimeline.formatTime(songRange.first)
+    // The range includes the last millisecond before the cut.
+    val end = VideoTimeline.formatTime(songRange.last + 1)
+    Card(
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp).semantics(mergeDescendants = true) { selected = true },
+        colors = CardDefaults.cardColors(containerColor = colors.primaryContainer, contentColor = colors.onPrimaryContainer),
+    ) {
+        Row(
+            Modifier.padding(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CardCanvas(project, project.cards[index], background, Modifier.width(56.dp).border(1.dp, colors.primary))
+            Column {
+                Text(filename, style = MaterialTheme.typography.titleSmall)
+                Text("plays $start–$end", style = MaterialTheme.typography.bodySmall)
+            }
+        }
     }
 }
 
@@ -284,7 +338,7 @@ private fun StatusPanel(
                 if (status.completed > 0) {
                     Text(
                         "${status.completed} of ${status.total} images were written" + (status.partialLocation?.let { " to $it" } ?: "") +
-                            ". They are incomplete; retrying creates a fresh export.",
+                            ". The export is incomplete. Retrying creates a fresh export.",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }

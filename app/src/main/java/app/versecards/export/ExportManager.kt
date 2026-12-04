@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.net.Uri
+import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import androidx.core.graphics.createBitmap
 import androidx.documentfile.provider.DocumentFile
@@ -25,6 +26,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
+import java.io.IOException
 import java.io.OutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -104,6 +106,21 @@ class ExportManager(
             }
             (resolver.openOutputStream(file.uri, "w") ?: throw ExportException("Couldn't open $name for writing.")).use(writeTo)
         }
+        val sheets = mutableListOf<DocumentFile>()
+        try {
+            writeTimingSheets(project) { name, contents ->
+                val mimeType = MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.'))
+                    ?: "application/octet-stream"
+                val file = checkNotNull(folder.createFile(mimeType, name))
+                sheets += file
+                check(file.name == name)
+                val stream = checkNotNull(resolver.openOutputStream(file.uri, "w"))
+                stream.use { it.write(contents) }
+            }
+        } catch (e: Exception) {
+            sheets.forEach { file -> runCatching { file.delete() } }
+            throw e
+        }
         ExportStatus.Succeeded(project.id, ExportTarget.FOLDER, project.cards.size, location)
     }
 
@@ -157,6 +174,8 @@ class ExportManager(
                     ExportStatus.Cancelled(project.id, progress.done, progress.total, progress.location)
                 } catch (e: OutOfMemoryError) {
                     ExportStatus.Failed(project.id, target, "The device ran out of memory while rendering card ${progress.done + 1}. Close other apps and try again.", progress.done, progress.total, progress.location)
+                } catch (e: TimingSheetWriteException) {
+                    ExportStatus.Failed(project.id, target, "Couldn't write the timing sheet", progress.done, progress.total, progress.location)
                 } catch (e: Exception) {
                     val reason = e.message ?: e.javaClass.simpleName
                     ExportStatus.Failed(project.id, target, "Export stopped at card ${progress.done + 1} of ${progress.total}: $reason", progress.done, progress.total, progress.location)
@@ -188,8 +207,32 @@ class ExportManager(
                 writeTo(NonClosingStream(zip))
                 zip.closeEntry()
             }
+            writeTimingSheets(project) { name, contents ->
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(contents)
+                zip.closeEntry()
+                zip.flush()
+            }
         }
     }
+
+    private suspend fun writeTimingSheets(project: Project, sink: (name: String, contents: ByteArray) -> Unit) {
+        try {
+            coroutineContext.ensureActive()
+            val rows = TimingSheet.rows(project)
+            if (rows.isEmpty()) return
+            sink("timings.csv", TimingSheet.csv(rows).toByteArray(Charsets.UTF_8))
+            coroutineContext.ensureActive()
+            sink("timings.lrc", TimingSheet.lrc(rows, project).toByteArray(Charsets.UTF_8))
+            coroutineContext.ensureActive()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw TimingSheetWriteException(e)
+        }
+    }
+
+    private class TimingSheetWriteException(cause: Exception) : IOException(cause)
 
     /** Renders cards in order and hands each PNG to [sink]; one reusable bitmap keeps memory flat. */
     private suspend fun renderAll(project: Project, progress: Progress, sink: (name: String, writeTo: (OutputStream) -> Unit) -> Unit) {
