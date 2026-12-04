@@ -64,12 +64,21 @@ class ProjectSession(
     }
 
     /** Applies [transform]; when [undoLabel] is given the previous state can be restored with [undo]. */
-    fun update(undoLabel: String? = null, transform: (Project) -> Project) {
+    fun update(undoLabel: String? = null, transform: (Project) -> Project) =
+        update(undoLabel, keepSyncedLyricsOnUndo = false, transform = transform)
+
+    /** [keepSyncedLyricsOnUndo] lets an edit save a timing cache that survives undo. */
+    internal fun update(
+        undoLabel: String?,
+        keepSyncedLyricsOnUndo: Boolean,
+        transform: (Project) -> Project,
+    ) {
         val before = _project.value
         val after = transform(before)
         if (after == before) return
         if (undoLabel != null) {
-            undoStack.addLast(UndoEntry(undoLabel, before, after))
+            val undoBefore = if (keepSyncedLyricsOnUndo) before.copy(syncedLyrics = after.syncedLyrics) else before
+            undoStack.addLast(UndoEntry(undoLabel, undoBefore, after))
             while (undoStack.size > MAX_UNDO) undoStack.removeFirst()
             _undoLabel.value = undoLabel
         }
@@ -179,6 +188,8 @@ internal object UndoMerge {
         Field({ it.title }, { p, v -> p.copy(title = v as String) }),
         Field({ it.artist }, { p, v -> p.copy(artist = v as String) }),
         Field({ it.lyrics }, { p, v -> p.copy(lyrics = v as String) }),
+        Field({ it.lyricsOrigin }, { p, v -> p.copy(lyricsOrigin = v as app.versecards.model.LyricsOrigin?) }),
+        Field({ it.syncedLyrics }, { p, v -> p.copy(syncedLyrics = v as app.versecards.model.SyncedLyrics?) }),
         Field({ it.splitSettings }, { p, v -> p.copy(splitSettings = v as app.versecards.model.SplitSettings) }),
         Field({ it.cards }, { p, v -> p.copy(cards = v as List<app.versecards.model.Card>) }),
         Field({ it.generatedSignature }, { p, v -> p.copy(generatedSignature = v as String?) }),

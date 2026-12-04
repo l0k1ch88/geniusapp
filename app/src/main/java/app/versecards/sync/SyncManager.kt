@@ -71,7 +71,7 @@ class SyncManager(
 
     private fun applyOutcome(session: ProjectSession, outcome: SyncOutcome): SyncState {
         var state: SyncState = outcome.state
-        session.update("sync timings") { current ->
+        session.update("sync timings", keepSyncedLyricsOnUndo = true) { current ->
             if (LyricsSignature.of(current.lyrics) != outcome.lyricsSignature ||
                 current.cards.map { it.id } != outcome.cardIds
             ) {
