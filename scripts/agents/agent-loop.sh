@@ -49,7 +49,11 @@ run_agent() {  # $1 = rw|ro, $2 = prompt. Final message -> .agent/out.md, transc
 # One activity line on the dashboard (board.py progress). Best effort: never fails the run.
 act() { board progress "$1" --agent "$AGENT" --action "$2" >/dev/null 2>&1 || true; }
 
-hit_limit() { grep -qiE "$LIMIT_RE" .agent/run.log .agent/out.md 2>/dev/null; }
+# A usage limit is the CLI's own error, printed at the very end of the run. Look only there: Codex's run.log is
+# the whole transcript, so text from files the agent read (an API doc's HTTP 429 "rate limit" row) used to match.
+LIMIT_TAIL=${LIMIT_TAIL:-25}
+limit_line() { { tail -n "$LIMIT_TAIL" .agent/run.log; cat .agent/out.md; } 2>/dev/null | grep -m1 -iE "$LIMIT_RE"; }
+hit_limit() { [[ -n $(limit_line) ]]; }
 
 checkout_task_branch() {  # $1 = branch. Reuse bot-rebased remote, else local, else new from main.
   local br=$1
@@ -97,8 +101,9 @@ $extra"
   fi
   local commits; commits=$(git rev-list --count origin/main..HEAD)
 
-  if hit_limit && [[ $status != done ]]; then
-    board set "$id" paused --agent "$AGENT" --note "runner: usage limit hit; work so far is committed on $br" >/dev/null
+  # The agent's own verdict wins: only a run that wrote no STATUS can have been cut off by a limit.
+  if [[ -z $status ]] && hit_limit; then
+    board set "$id" paused --agent "$AGENT" --note "runner: usage limit hit (matched: $(limit_line | cut -c1-200)); work so far is committed on $br" >/dev/null
     log "usage limit; sleeping ${LIMIT_SLEEP}s"; sleep "$LIMIT_SLEEP"; return
   fi
   if [[ $status == blocked ]]; then
