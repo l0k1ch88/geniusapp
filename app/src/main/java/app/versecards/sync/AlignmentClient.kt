@@ -13,6 +13,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import java.io.File
 import java.io.IOException
+import java.net.URL
 import java.net.URLEncoder
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
@@ -50,6 +51,7 @@ class AlignmentClient(
     private val sleep: suspend (Long) -> Unit = { delay(it) },
 ) {
     val enabled = baseUrl.isNotBlank()
+    val host: String = if (enabled) runCatching { URL(baseUrl.trim()).host }.getOrDefault("") else ""
     private val alignmentsUrl = "${baseUrl.trim().trimEnd('/')}/v1/alignments"
     private val headers = buildMap {
         put("User-Agent", userAgent)
