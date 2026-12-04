@@ -7,6 +7,7 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -15,6 +16,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
@@ -143,8 +145,10 @@ class SongExportPlaybackUiTest {
     private fun openProject(model: Project = project) {
         val repository = rule.activity.appContainer.repository
         runBlocking { repository.save(model) }
-        rule.waitUntil(5_000) { rule.onAllNodesWithText(model.title).fetchSemanticsNodes().isNotEmpty() }
-        rule.onNodeWithText(model.title).performClick()
+        rule.waitUntil(5_000) { rule.onAllNodes(hasScrollAction()).fetchSemanticsNodes().isNotEmpty() }
+        // The keyed project list can keep its viewport below a newly inserted row.
+        rule.onNode(hasScrollAction()).performScrollToNode(hasText(model.title))
+        rule.onNodeWithText(model.title).assertIsDisplayed().performClick()
         rule.waitUntil(5_000) {
             rule.onAllNodesWithContentDescription("Play song").fetchSemanticsNodes().isNotEmpty()
         }
