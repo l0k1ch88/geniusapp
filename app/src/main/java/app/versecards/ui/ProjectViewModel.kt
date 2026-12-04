@@ -12,6 +12,7 @@ import app.versecards.lyrics.SelectionPlacement
 import app.versecards.lyrics.SongMatch
 import app.versecards.model.AspectRatio
 import app.versecards.model.Background
+import app.versecards.model.BeatSnapMode
 import app.versecards.model.Card
 import app.versecards.model.CardStyle
 import app.versecards.model.GuideSettings
@@ -27,7 +28,10 @@ import app.versecards.sync.CardTimingMapper
 import app.versecards.sync.LrcDocument
 import app.versecards.sync.LrclibError
 import app.versecards.sync.LyricsSignature
+import app.versecards.sync.SyncMode
 import app.versecards.sync.SyncState
+import app.versecards.sync.UnavailableReason
+import app.versecards.video.VideoTimeline
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -38,13 +42,16 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.yield
 
 /** A transient message for a snackbar; [undoable] adds an Undo action. */
 data class UiMessage(val text: String, val undoable: Boolean = false)
@@ -103,8 +110,13 @@ class ProjectViewModel(private val projectId: String, private val container: App
         .flatMapLatest { it?.undoLabel ?: flowOf(null) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
-    val syncState: StateFlow<SyncState> = container.syncManager.status
-        .map { it[projectId] ?: SyncState.Idle }
+    private val alignmentDeclined = MutableStateFlow(false)
+    val syncState: StateFlow<SyncState> = combine(container.syncManager.status, alignmentDeclined) { states, declined ->
+        when (val state = states[projectId] ?: SyncState.Idle) {
+            SyncState.Idle -> if (declined) SyncState.Unavailable(UnavailableReason.ALIGNMENT_DECLINED) else state
+            else -> state
+        }
+    }
         .stateIn(viewModelScope, SharingStarted.Eagerly, SyncState.Idle)
 
     val beatState: StateFlow<BeatAnalysisState> = container.beatAnalysisManager.status
@@ -305,14 +317,8 @@ class ProjectViewModel(private val projectId: String, private val container: App
             generatedSignature = p.currentSignature,
             cardsEditedSinceGeneration = false,
         )
-        val synced = p.syncedLyrics?.takeIf {
-            it.lyricsSignature == LyricsSignature.of(p.lyrics) &&
-                (it.source != TimingSource.ALIGNMENT || it.audioFileName == p.video.audioFileName)
-        }
-        val timings = synced?.let {
-            val alignment = CardTimingMapper.alignLines(p.lyrics, LrcDocument.parse(it.lrc).lyricLines)
-            CardTimingMapper.map(generated, alignment.lineTimes, p.video.syncLeadMs).timings
-        }
+        val synced = validSyncedLyrics(p)
+        val timings = synced?.let { mapLrc(generated, LrcDocument.parse(it.lrc), p.video.syncLeadMs) }
         edit(if (replacing) "regenerate cards" else null) {
             generated.copy(video = p.video.copy(
                 cardTimings = timings.orEmpty(),
@@ -501,65 +507,188 @@ class ProjectViewModel(private val projectId: String, private val container: App
 
     fun updateVideo(transform: (VideoSettings) -> VideoSettings) = edit { it.copy(video = transform(it.video)) }
 
-    fun importAudio(uri: android.net.Uri) {
+    fun syncTimings() {
+        alignmentDeclined.value = false
+        container.syncManager.sync(projectId, SyncMode.AUTO)
+    }
+
+    fun confirmAlignment() {
+        if (container.syncManager.status.value[projectId] !is SyncState.AwaitingConsent) return
+        alignmentDeclined.value = false
+        container.syncManager.sync(projectId, SyncMode.ALIGN_NOW)
+    }
+
+    fun declineAlignment() {
+        container.syncManager.reset(projectId)
+        alignmentDeclined.value = true
+    }
+
+    fun cancelSync() {
+        alignmentDeclined.value = false
+        container.syncManager.cancel(projectId)
+    }
+
+    private fun validSyncedLyrics(project: Project): SyncedLyrics? = project.syncedLyrics?.takeIf {
+        it.lyricsSignature == LyricsSignature.of(project.lyrics) &&
+            (it.source != TimingSource.ALIGNMENT || it.audioFileName == project.video.audioFileName)
+    }
+
+    private fun mapLrc(project: Project, document: LrcDocument, leadMs: Long): Map<String, Long> {
+        val alignment = CardTimingMapper.alignLines(project.lyrics, document.lyricLines)
+        return CardTimingMapper.map(project, alignment.lineTimes, leadMs).timings
+    }
+
+    fun setSyncLead(ms: Long) = edit("change lead time") { p ->
+        val lead = ms.coerceIn(0L, 500L)
+        if (lead == p.video.syncLeadMs) return@edit p
+        val cached = validSyncedLyrics(p)
+        val timings = cached?.let { mapLrc(p, LrcDocument.parse(it.lrc), lead) }
+        p.copy(video = p.video.copy(
+            syncLeadMs = lead,
+            cardTimings = timings ?: p.video.cardTimings,
+            timingSource = cached?.source ?: p.video.timingSource,
+        ))
+    }
+
+    fun setBeatSnap(mode: BeatSnapMode) {
+        updateVideo { it.copy(beatSnap = mode) }
+        val video = current()?.video ?: return
+        requestBeatAnalysis(video)
+    }
+
+    fun setBeatSnapWindow(ms: Int) = updateVideo { it.copy(beatSnapWindowMs = ms.coerceIn(50, 400)) }
+
+    private fun requestBeatAnalysis(video: VideoSettings, replacingAudio: Boolean = false) {
+        val audioName = video.audioFileName ?: return
+        if (video.beatSnap == BeatSnapMode.OFF || video.beatGrid?.audioFileName == audioName) return
+        val analysis = container.beatAnalysisManager
+        if (analysis.status.value[projectId] !is BeatAnalysisState.Analyzing) {
+            analysis.analyze(projectId)
+            return
+        }
+        // A replacement song may arrive while the manager is still analyzing the previous one.
+        viewModelScope.launch {
+            analysis.status.first { it[projectId] !is BeatAnalysisState.Analyzing }
+            yield()
+            val latest = current()?.video ?: return@launch
+            if (latest.audioFileName == audioName && latest.beatSnap != BeatSnapMode.OFF &&
+                latest.beatGrid?.audioFileName != audioName &&
+                (analysis.status.value[projectId] == BeatAnalysisState.Idle || replacingAudio)
+            ) {
+                analysis.analyze(projectId)
+            }
+        }
+    }
+
+    fun importAudio(uri: Uri) {
         viewModelScope.launch {
             container.audio.import(uri)
                 .onSuccess { a ->
+                    cancelSync()
                     edit("change song") { p ->
                         p.copy(video = p.video.copy(
                             audioFileName = a.fileName,
                             audioDisplayName = a.displayName,
                             audioDurationMs = a.durationMs,
                             cardTimings = emptyMap(),
+                            timingSource = TimingSource.NONE,
+                            unsnappedCardIds = emptySet(),
+                            beatGrid = null,
                             startMs = 0L,
                             endMs = minOf(a.durationMs, DEFAULT_EXCERPT_MS),
                         ))
                     }
+                    current()?.video?.let { requestBeatAnalysis(it, replacingAudio = true) }
                     message("Song added: ${a.displayName}")
                 }
                 .onFailure { message(it.message ?: "The audio couldn't be imported.") }
         }
     }
 
-    fun removeAudio() = edit("remove song") { it.copy(video = it.video.copy(audioFileName = null, audioDisplayName = null, audioDurationMs = 0L, startMs = 0L, endMs = null, cardTimings = emptyMap())) }
+    fun removeAudio() {
+        cancelSync()
+        edit("remove song") { p ->
+            p.copy(video = p.video.copy(
+                audioFileName = null,
+                audioDisplayName = null,
+                audioDurationMs = 0L,
+                startMs = 0L,
+                endMs = null,
+                cardTimings = emptyMap(),
+                timingSource = TimingSource.NONE,
+                unsnappedCardIds = emptySet(),
+                beatGrid = null,
+            ))
+        }
+    }
 
     fun audioFile(): java.io.File? = current()?.video?.audioFileName?.let { container.audio.fileFor(it) }?.takeIf { it.isFile }
 
-    fun setCardTime(cardId: String, songMs: Long) = updateVideo { v ->
-        v.copy(cardTimings = v.cardTimings + (cardId to songMs.coerceAtLeast(0L)))
+    fun setCardTime(cardId: String, songMs: Long) {
+        cancelSync()
+        updateVideo { v ->
+            v.copy(
+                cardTimings = v.cardTimings + (cardId to songMs.coerceAtLeast(0L)),
+                timingSource = TimingSource.MANUAL,
+                unsnappedCardIds = v.unsnappedCardIds - cardId,
+            )
+        }
     }
 
     fun clearCardTime(cardId: String) = updateVideo { v -> v.copy(cardTimings = v.cardTimings - cardId) }
 
     fun nudgeCardTime(cardId: String, deltaMs: Long) {
         val p = current() ?: return
-        val (times, _) = app.versecards.video.VideoTimeline.resolveCardTimes(p.cards, p.video)
         val i = p.cards.indexOfFirst { it.id == cardId }.takeIf { it >= 0 } ?: return
-        setCardTime(cardId, times[i] + deltaMs)
+        val time = VideoTimeline.effectiveCardTimes(p.cards, p.video)[i]
+        updateVideo { v ->
+            v.copy(
+                cardTimings = v.cardTimings + (cardId to (time + deltaMs).coerceAtLeast(0L)),
+                unsnappedCardIds = v.unsnappedCardIds + cardId,
+            )
+        }
     }
 
-    fun clearAllTimings() = edit("clear timings") { it.copy(video = it.video.copy(cardTimings = emptyMap())) }
+    fun clearAllTimings() {
+        cancelSync()
+        edit("clear timings") { p ->
+            p.copy(video = p.video.copy(
+                cardTimings = emptyMap(), timingSource = TimingSource.NONE, unsnappedCardIds = emptySet(),
+            ))
+        }
+    }
 
     fun spaceEvenly() {
         val p = current() ?: return
         val v = p.video
         val end = v.endMs ?: (if (v.audioDurationMs > 0) v.audioDurationMs else v.startMs + p.cards.size * v.defaultCardMs)
-        edit("space cards evenly") { it.copy(video = it.video.copy(cardTimings = app.versecards.video.VideoTimeline.spaceEvenly(it.cards, v.startMs, end))) }
-        message("Cards spaced evenly between ${app.versecards.video.VideoTimeline.formatTime(v.startMs)} and ${app.versecards.video.VideoTimeline.formatTime(end)}", undoable = true)
+        edit("space cards evenly") { it.copy(video = it.video.copy(cardTimings = VideoTimeline.spaceEvenly(it.cards, v.startMs, end))) }
+        message("Cards spaced evenly between ${VideoTimeline.formatTime(v.startMs)} and ${VideoTimeline.formatTime(end)}", undoable = true)
     }
 
-    fun importLrc(uri: android.net.Uri) {
+    fun importLrc(uri: Uri) {
         viewModelScope.launch {
             val text = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 runCatching { container.appContext.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) } }.getOrNull()
             }
             val p = current() ?: return@launch
             if (text == null) { message("That file couldn't be read."); return@launch }
-            val lrc = app.versecards.video.LrcParser.parse(text)
-            if (lrc.isEmpty()) { message("No timed lines found. LRC lines look like [01:23.45] lyrics."); return@launch }
-            val matched = app.versecards.video.LrcParser.matchToCards(lrc, p.cards)
+            val lrc = capImportedLrc(text)
+            val document = LrcDocument.parse(lrc)
+            if (document.lyricLines.isEmpty()) { message("No timed lines found. LRC lines look like [01:23.45] lyrics."); return@launch }
+            val matched = mapLrc(p, document, p.video.syncLeadMs)
             if (matched.isEmpty()) { message("None of the LRC lines matched your cards."); return@launch }
-            edit("import timings") { it.copy(video = it.video.copy(cardTimings = it.video.cardTimings + matched)) }
+            cancelSync()
+            edit("import timings") { current ->
+                current.copy(
+                    video = current.video.copy(
+                        cardTimings = current.video.cardTimings + matched,
+                        timingSource = TimingSource.LRC_FILE,
+                        unsnappedCardIds = current.video.unsnappedCardIds - matched.keys,
+                    ),
+                    syncedLyrics = SyncedLyrics(lrc, TimingSource.LRC_FILE, LyricsSignature.of(p.lyrics), createdAt = System.currentTimeMillis()),
+                )
+            }
             message("Timed ${matched.size} of ${p.cards.size} cards from the LRC file", undoable = true)
         }
     }
