@@ -64,12 +64,21 @@ class ProjectSession(
     }
 
     /** Applies [transform]; when [undoLabel] is given the previous state can be restored with [undo]. */
-    fun update(undoLabel: String? = null, transform: (Project) -> Project) {
+    fun update(undoLabel: String? = null, transform: (Project) -> Project) =
+        update(undoLabel, keepSyncedLyricsOnUndo = false, transform = transform)
+
+    /** [keepSyncedLyricsOnUndo] lets an edit save a timing cache that survives undo. */
+    internal fun update(
+        undoLabel: String?,
+        keepSyncedLyricsOnUndo: Boolean,
+        transform: (Project) -> Project,
+    ) {
         val before = _project.value
         val after = transform(before)
         if (after == before) return
         if (undoLabel != null) {
-            undoStack.addLast(UndoEntry(undoLabel, before, after))
+            val undoBefore = if (keepSyncedLyricsOnUndo) before.copy(syncedLyrics = after.syncedLyrics) else before
+            undoStack.addLast(UndoEntry(undoLabel, undoBefore, after))
             while (undoStack.size > MAX_UNDO) undoStack.removeFirst()
             _undoLabel.value = undoLabel
         }
