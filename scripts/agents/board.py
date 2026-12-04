@@ -13,11 +13,16 @@ Lifecycle of a code task:
   anything -> needs_human                   (conflict, policy violation, cap reached, lease expired)
 Review tasks: todo -> claimed -> done
 
+While a task is claimed, `progress` records what the agent reports (dashboard.py shows it):
+  progress  {pct_done, left, at, by}  the agent's own estimate, from its .agent/PROGRESS file; reset on claim
+  activity  [{at, by, kind, text}]    recent runner steps and agent commands/edits, newest last, capped
+
 Run `python board.py -h` for commands.
 """
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -30,9 +35,14 @@ STATUSES = {"todo", "claimed", "ready", "verifying", "pr_open", "rework", "pause
 HOLDS_PATHS = {"claimed", "ready", "verifying", "pr_open", "rework", "paused", "needs_human"}
 # Statuses an agent runner may set on a task it holds. Everything else is bot or human only.
 AGENT_MAY_SET = {"ready", "rework", "paused", "needs_human", "done", "todo"}
+# Who may claim a task: any agent, one kind, or one agent instance (an agent-loop id such as claude-1).
+AGENT_RE = re.compile(r"^(any|claude|codex|(claude|codex)-[A-Za-z0-9_.-]{1,32})$")
+# A human may (re)assign a task only while no agent is running it; non-todo ones go back to todo.
+REASSIGNABLE = {"todo", "rework", "paused", "needs_human"}
 LEASE_MIN = int(os.environ.get("BOARD_LEASE_MIN", "60"))
 MAX_ATTEMPTS = int(os.environ.get("BOARD_MAX_ATTEMPTS", "3"))
 MAX_NOTES, MAX_NOTE_CHARS = 25, 6000
+MAX_ACTIVITY, MAX_ACTIVITY_CHARS = 40, 300
 
 if hasattr(sys.stdout, "reconfigure"):
     # bash on Windows must never see \r. UTF-8 because notes carry arrows, Cyrillic and emoji: with the Windows
@@ -197,7 +207,7 @@ def cmd_claim(a):
         def eligible(t):
             if t["status"] in ("rework", "paused"):
                 return t.get("claimed_by") == a.agent  # resumes go back to the same agent
-            if t["status"] != "todo" or t.get("agent", "any") not in ("any", a.kind):
+            if t["status"] != "todo" or t.get("agent", "any") not in ("any", a.kind, a.agent):
                 return False
             if any(by_id.get(d, {}).get("status") != "merged" for d in t.get("deps", [])):
                 return False
@@ -212,11 +222,34 @@ def cmd_claim(a):
         t["status"] = "claimed"
         t["claimed_by"] = a.agent
         t["lease_until"] = iso(now() + timedelta(minutes=LEASE_MIN))
+        t["progress"] = None  # an estimate from a previous attempt would be stale
         if not t.get("branch") and t.get("type", "code") == "code":
             t["branch"] = f"agent/{a.kind}/{t['id']}"  # kept across rework and re-claims
         save(db)
         event("claim", id=t["id"], agent=a.agent)
     print(t["id"])
+
+
+def cmd_assign(a):
+    """Choose who works on a task: 'any', a kind, or one instance. Requeues an idle held task as todo."""
+    if not AGENT_RE.match(a.to):
+        die(f"agent must be any, claude, codex or an instance like claude-1; got {a.to!r}")
+    with Lock():
+        db = load()
+        t = find(db, a.id)
+        status = t["status"]
+        if status not in REASSIGNABLE:
+            die(f"{a.id} is {status}; only {sorted(REASSIGNABLE)} tasks can be reassigned", 4)
+        prev = t.get("agent", "any")
+        t["agent"] = a.to
+        note = f"assigned to {a.to} (was {prev})"
+        if status != "todo":  # held but idle: release it so the chosen agent can claim it; branch is kept
+            t["status"], t["claimed_by"], t["lease_until"] = "todo", None, None
+            note += f"; requeued from {status}"
+        add_note(t, a.by, note)
+        save(db)
+        event("assign", id=a.id, agent=a.to, by=a.by)
+    print(t["status"])
 
 
 def cmd_heartbeat(a):
@@ -229,7 +262,70 @@ def cmd_heartbeat(a):
         save(db)
 
 
-PROTECTED_FIELDS = {"id", "status", "claimed_by", "lease_until", "attempts", "owns", "deps", "type", "agent"}
+def parse_progress_file(path):
+    """Read an agent's .agent/PROGRESS file: 'done: <0-100>' and 'left: <text>' lines. Bad values are dropped."""
+    out = {}
+    try:
+        text = Path(path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return out
+    for line in text.splitlines():
+        key, _, val = line.partition(":")
+        key, val = key.strip().lower(), val.strip()
+        if key == "done" and val.rstrip("%").strip().isdigit():
+            out["pct_done"] = max(0, min(100, int(val.rstrip("%").strip())))
+        elif key == "left" and val:
+            out["left"] = val[:MAX_ACTIVITY_CHARS]
+    return out
+
+
+def hook_action(raw):
+    """Turn a Claude Code PreToolUse hook payload (JSON on stdin) into one activity line, or None."""
+    try:
+        payload = json.loads(raw or "{}")
+    except ValueError:
+        return None
+    tool, inp = payload.get("tool_name", ""), payload.get("tool_input") or {}
+    if tool == "Bash" and inp.get("command"):
+        return "cmd", "$ " + " ".join(str(inp["command"]).split())
+    if inp.get("file_path"):
+        return "edit", f"{tool.lower()} {inp['file_path']}"
+    return None
+
+
+def cmd_progress(a):
+    """Record live progress for a claimed task. Called by the runner, never by the LLM itself."""
+    actions = []
+    if a.action:
+        actions.append(("runner", a.action))
+    if a.hook:
+        h = hook_action(sys.stdin.buffer.read().decode("utf-8", "replace"))  # not the console code page
+        if h:
+            actions.append(h)
+    report = parse_progress_file(a.from_file) if a.from_file else {}
+    if a.pct_done is not None:
+        report["pct_done"] = max(0, min(100, a.pct_done))
+    if a.left:
+        report["left"] = a.left[:MAX_ACTIVITY_CHARS]
+    if not actions and not report:
+        return
+    with Lock():
+        db = load()
+        t = find(db, a.id)
+        if t["status"] != "claimed" or t.get("claimed_by") != a.agent:
+            die(f"{a.id} is not claimed by {a.agent}", 4)
+        stamp = iso(now())
+        if report:
+            t["progress"] = {**(t.get("progress") or {}), **report, "at": stamp, "by": a.agent}
+        log = t.setdefault("activity", [])
+        for kind, text in actions:
+            log.append({"at": stamp, "by": a.agent, "kind": kind, "text": text[:MAX_ACTIVITY_CHARS]})
+        del log[:-MAX_ACTIVITY]
+        save(db)
+
+
+PROTECTED_FIELDS = {"id", "status", "claimed_by", "lease_until", "attempts", "owns", "deps", "type", "agent",
+                    "progress", "activity"}
 
 
 def cmd_set(a):
@@ -321,7 +417,8 @@ def main():
     s.add_argument("id")
     s.add_argument("--title", required=True)
     s.add_argument("--type", choices=["code", "review"], default="code")
-    s.add_argument("--agent", choices=["claude", "codex", "any"], default="any")
+    s.add_argument("--agent", choices=["claude", "codex", "any"], default="any",
+                   help="kind; use `assign` to pin one instance such as claude-1")
     s.add_argument("--prio", type=int, default=5, help="lower runs first")
     s.add_argument("--spec", default="", help="path of the spec file, committed on main")
     s.add_argument("--owns", nargs="*", default=[], help="globs of paths this task may change")
@@ -336,6 +433,12 @@ def main():
     s.add_argument("--kind", required=True, choices=["claude", "codex"])
     s.set_defaults(fn=cmd_claim)
 
+    s = sub.add_parser("assign", help="choose who works on a task (any | claude | codex | an instance like claude-1)")
+    s.add_argument("id")
+    s.add_argument("to", metavar="AGENT")
+    s.add_argument("--by", default="human", help="author label for the note")
+    s.set_defaults(fn=cmd_assign)
+
     s = sub.add_parser("heartbeat", help="extend the lease on a claimed task")
     s.add_argument("id")
     s.add_argument("--agent", required=True)
@@ -349,6 +452,16 @@ def main():
     s.add_argument("--note")
     s.add_argument("--field", action="append", default=[], metavar="KEY=VALUE")
     s.set_defaults(fn=cmd_set)
+
+    s = sub.add_parser("progress", help="record live progress / an action on a claimed task (for the dashboard)")
+    s.add_argument("id")
+    s.add_argument("--agent", required=True, help="must hold the task")
+    s.add_argument("--action", help="one activity line, e.g. 'running gate'")
+    s.add_argument("--pct-done", type=int, help="approximate percent of the task complete, 0-100")
+    s.add_argument("--left", help="one line: what is still left")
+    s.add_argument("--from-file", help="read 'done:' and 'left:' lines from an agent's .agent/PROGRESS file")
+    s.add_argument("--hook", action="store_true", help="read a Claude Code PreToolUse payload from stdin")
+    s.set_defaults(fn=cmd_progress)
 
     sub.add_parser("reap", help="park tasks whose lease expired").set_defaults(fn=cmd_reap)
 

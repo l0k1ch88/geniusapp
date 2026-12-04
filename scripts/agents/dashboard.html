@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="board-token" content="__BOARD_TOKEN__">
+<title>Agent board</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f7f9; --panel: #fff; --text: #1d2228; --muted: #66707c; --line: #dde1e6;
+    --unclaimed: #8a939e; --claimed: #b7791f; --active: #2b6cb0; --review: #6b46c1;
+    --blocked: #c53030; --finished: #2f855a;
+    font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #15181c; --panel: #1e2227; --text: #e4e7eb; --muted: #9aa3ad; --line: #30363d;
+            --claimed: #d69e2e; --active: #4299e1; --review: #9f7aea; --blocked: #f56565; --finished: #48bb78; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); }
+  header { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: baseline; padding: 14px 20px;
+           border-bottom: 1px solid var(--line); background: var(--panel); }
+  h1 { font-size: 17px; margin: 0; }
+  .muted { color: var(--muted); }
+  .counts { display: flex; flex-wrap: wrap; gap: 14px; }
+  .counts span b { font-variant-numeric: tabular-nums; }
+  #error { display: none; padding: 8px 20px; background: var(--blocked); color: #fff; }
+  main { display: grid; grid-template-columns: repeat(6, minmax(210px, 1fr)); gap: 12px; padding: 16px 20px;
+         overflow-x: auto; align-items: start; }
+  .col h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; margin: 0 0 8px;
+            display: flex; align-items: center; gap: 6px; }
+  .col h2 .n { color: var(--muted); font-weight: normal; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--c); display: inline-block; flex: none; }
+  .g-unclaimed { --c: var(--unclaimed); } .g-claimed { --c: var(--claimed); } .g-active { --c: var(--active); }
+  .g-review { --c: var(--review); } .g-blocked { --c: var(--blocked); } .g-finished { --c: var(--finished); }
+  .card { display: block; width: 100%; text-align: left; font: inherit; color: inherit; cursor: pointer;
+          background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--c);
+          border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; }
+  .card:hover, .card:focus-visible { border-color: var(--c); outline: none; }
+  .card.selected { box-shadow: 0 0 0 2px var(--c); }
+  .card.g-unclaimed { border-left-style: dashed; }
+  .card.cancelled { opacity: .55; }
+  .card.cancelled .title { text-decoration: line-through; }
+  .card .top { display: flex; justify-content: space-between; gap: 6px; font-size: 12px; }
+  .card .id { font-weight: 600; }
+  .card .title { margin: 2px 0 4px; }
+  .card .who { font-size: 12px; }
+  .chip { font-size: 11px; padding: 0 6px; border-radius: 9px; border: 1px solid var(--c); color: var(--c);
+          white-space: nowrap; }
+  .g-active .dot.live { animation: pulse 1.6s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: .3; } }
+  @media (prefers-reduced-motion: reduce) { .g-active .dot.live { animation: none; } }
+  .bar { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; margin: 4px 0 2px; }
+  .bar > div { height: 100%; background: var(--c); }
+  .now { font: 12px ui-monospace, "Cascadia Mono", Consolas, monospace; color: var(--muted);
+         white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .empty { color: var(--muted); font-size: 12px; padding: 6px 2px; }
+
+  aside { position: fixed; top: 0; right: 0; bottom: 0; width: min(560px, 100vw); background: var(--panel);
+          border-left: 1px solid var(--line); box-shadow: -4px 0 16px rgba(0,0,0,.12); overflow-y: auto;
+          padding: 16px 20px 40px; display: none; }
+  aside.open { display: block; }
+  aside .head { display: flex; justify-content: space-between; gap: 10px; align-items: start; }
+  aside h2 { font-size: 16px; margin: 0; }
+  aside h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted);
+             margin: 20px 0 6px; }
+  .close { font: inherit; font-size: 18px; background: none; border: 0; color: var(--muted); cursor: pointer; }
+  .state { border-left: 4px solid var(--c); background: var(--bg); padding: 8px 10px; margin-top: 12px;
+           border-radius: 4px; }
+  .bigbar { height: 12px; border-radius: 6px; }
+  .placeholder { color: var(--muted); font-style: italic; }
+  ol.log { list-style: none; margin: 0; padding: 0; font: 12px/1.5 ui-monospace, "Cascadia Mono", Consolas, monospace; }
+  ol.log li { display: grid; grid-template-columns: 72px 58px 1fr; gap: 8px; padding: 3px 0;
+              border-bottom: 1px solid var(--line); }
+  ol.log li:first-child .txt { font-weight: 600; }
+  ol.log .t { color: var(--muted); }
+  ol.log .k { color: var(--muted); }
+  ol.log .txt { word-break: break-word; }
+  dl { display: grid; grid-template-columns: 110px 1fr; gap: 4px 10px; margin: 0; }
+  dt { color: var(--muted); }
+  dd { margin: 0; word-break: break-word; }
+  .notes p { white-space: pre-wrap; margin: 4px 0 10px; font-size: 13px; }
+
+  .watcher { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; padding: 8px 20px;
+             border-bottom: 1px solid var(--line); background: var(--panel); }
+  .watcher .what { flex: 1 1 320px; font-size: 12px; }
+  .watcher details { flex-basis: 100%; font-size: 12px; }
+  .watcher pre { margin: 6px 0 0; max-height: 220px; overflow: auto; background: var(--bg); padding: 6px 8px;
+                 border-radius: 4px; font: 12px/1.45 ui-monospace, "Cascadia Mono", Consolas, monospace; }
+  .w-running { --c: var(--finished); } .w-starting, .w-stopping { --c: var(--claimed); }
+  .w-stopped { --c: var(--unclaimed); } .w-alert { color: var(--blocked); }
+  .btn { font: inherit; font-size: 13px; padding: 4px 12px; border-radius: 5px; cursor: pointer;
+         border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+  .btn.primary { background: var(--active); border-color: var(--active); color: #fff; }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .assign { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .assign select { font: inherit; padding: 3px 6px; border-radius: 5px; border: 1px solid var(--line);
+                   background: var(--bg); color: var(--text); }
+  .msg { font-size: 12px; }
+  .msg.err { color: var(--blocked); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Agent board</h1>
+  <div class="counts" id="counts"></div>
+  <span class="muted" id="updated">Loading…</span>
+</header>
+<div id="watcher" class="watcher"></div>
+<div id="error"></div>
+<main id="board"></main>
+<aside id="detail" aria-live="polite"></aside>
+
+<script>
+"use strict";
+const BOARD_POLL_MS = 5000, DETAIL_POLL_MS = 3000;
+const STALE_MIN = 10;   // an in-progress task with no activity for this long is called out, not hidden
+const UNKNOWN = "—";
+const TOKEN = document.querySelector('meta[name="board-token"]').content;
+let agents = ["any"], assignChoice = {}, assignMsg = {}, watcherLogOpen = false, watcherBusy = false;
+let groups = [], lastBoard = null, selected = decodeURIComponent(location.hash.slice(1)) || null, detailTimer = null;
+
+// DOM helper: text always goes in through textContent, so task titles and notes can't inject markup.
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k === "class") el.className = v; else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else el.setAttribute(k, v);
+  }
+  for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid instanceof Node ? kid : String(kid));
+  return el;
+}
+// replaceChildren() would print null/false as text; drop them like h() does.
+function fill(el, ...kids) { el.replaceChildren(...kids.flat().filter(k => k != null && k !== false)); }
+function ago(iso) {
+  if (!iso) return UNKNOWN;
+  const s = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
+  if (s < 60) return `${Math.round(s)}s ago`;
+  if (s < 3600) return `${Math.round(s / 60)}m ago`;
+  if (s < 86400) return `${Math.round(s / 3600)}h ago`;
+  return `${Math.round(s / 86400)}d ago`;
+}
+function minutesSince(iso) { return iso ? (Date.now() - Date.parse(iso)) / 60000 : Infinity; }
+function clock(iso) { return new Date(iso).toLocaleTimeString([], { hour12: false }); }
+function groupLabel(id) { return (groups.find(g => g.id === id) || {}).label || id; }
+async function getJSON(url) {
+  const r = await fetch(url, { cache: "no-store" });
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(body.error || `HTTP ${r.status}`);
+  return body;
+}
+async function postJSON(url, body) {
+  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", "X-Board-Token": TOKEN },
+                               body: JSON.stringify(body) });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+  return data;
+}
+function showError(msg) {
+  const el = document.getElementById("error");
+  el.textContent = msg ? `${msg}. Showing the last data received.` : "";
+  el.style.display = msg ? "block" : "none";
+}
+
+// ---------------------------------------------------------------- board
+function card(t) {
+  const pct = t.progress && Number.isInteger(t.progress.pct_done) ? t.progress.pct_done : null;
+  const cls = `card g-${t.group}${t.status === "cancelled" ? " cancelled" : ""}${t.id === selected ? " selected" : ""}`;
+  return h("button", { class: cls, type: "button", onclick: () => openDetail(t.id) },
+    h("div", { class: "top" }, h("span", { class: "id" }, t.id), h("span", { class: "chip" }, t.status)),
+    h("div", { class: "title" }, t.title || UNKNOWN),
+    t.claimed_by
+      ? h("div", { class: "who" }, h("span", { class: "dot" + (t.group === "active" ? " live" : "") }), " ", t.claimed_by)
+      : h("div", { class: "who muted" }, t.group === "unclaimed" ? `for ${t.agent_kind === "any" ? "any agent" : t.agent_kind}` : "no agent"),
+    t.group === "active" && pct !== null && h("div", { class: "bar", title: `≈${pct}% done` }, h("div", { style: `width:${pct}%` })),
+    t.group === "active" && t.last_action && h("div", { class: "now", title: t.last_action.text }, t.last_action.text));
+}
+
+function renderBoard(data) {
+  groups = data.groups; lastBoard = data; agents = data.agents || agents;
+  if (data.watcher) renderWatcher(data.watcher);
+  const byGroup = Object.fromEntries(groups.map(g => [g.id, []]));
+  for (const t of data.tasks) (byGroup[t.group] || byGroup.unclaimed).push(t);
+  const order = (a, b) => (a.prio - b.prio) || a.id.localeCompare(b.id, undefined, { numeric: true });
+  byGroup.finished.sort((a, b) => b.id.localeCompare(a.id, undefined, { numeric: true }));
+  document.getElementById("board").replaceChildren(...groups.map(g => {
+    const tasks = g.id === "finished" ? byGroup[g.id] : byGroup[g.id].sort(order);
+    return h("section", { class: `col g-${g.id}` },
+      h("h2", {}, h("span", { class: "dot" }), g.label, h("span", { class: "n" }, tasks.length)),
+      tasks.length ? tasks.map(card) : h("div", { class: "empty" }, "None"));
+  }));
+  document.getElementById("counts").replaceChildren(...groups.map(g =>
+    h("span", { class: `g-${g.id}` }, h("span", { class: "dot" }), " ", g.label, " ", h("b", {}, byGroup[g.id].length))));
+  document.getElementById("updated").textContent = `Updated ${clock(data.generated_at)}`;
+}
+
+async function pollBoard() {
+  try { renderBoard(await getJSON("/api/board")); showError(""); }
+  catch (e) { showError(`Board unavailable: ${e.message}`); }
+  setTimeout(pollBoard, BOARD_POLL_MS);
+}
+
+// ---------------------------------------------------------------- PR watcher
+const WATCHER_TEXT = {
+  running: "Running", starting: "Starting…", stopping: "Stopping after its current step", stopped: "Off",
+};
+function renderWatcher(w) {
+  const blocked = w.stop || w.problem;
+  let button;
+  if (w.state === "stopping") button = h("button", { class: "btn", disabled: "" }, "Stopping…");
+  else if (w.state === "running" || w.state === "starting")
+    button = h("button", { class: "btn", type: "button", onclick: () => toggleWatcher(false) }, "Disable PR watcher");
+  else button = h("button", { class: "btn primary", type: "button", onclick: () => toggleWatcher(true),
+                              ...(blocked || watcherBusy ? { disabled: "" } : {}) }, "Enable PR watcher");
+  const status = [WATCHER_TEXT[w.state] || w.state];
+  if (w.last_seen && w.state !== "stopped") status.push(`heartbeat ${ago(w.last_seen)}`);
+  if (w.state === "stopped" && w.exit_code != null) status.push(`last run exited with code ${w.exit_code}`);
+  const log = h("details", { ontoggle: e => { watcherLogOpen = e.target.open; } },
+    h("summary", { class: "muted" }, `Watcher log (${w.log_path})`),
+    h("pre", {}, w.log_tail.length ? w.log_tail.join("\n") : "No log yet. Only a watcher started from this page logs here."));
+  if (watcherLogOpen) log.open = true;
+  fill(document.getElementById("watcher"),
+    h("span", { class: `w-${w.state}` }, h("span", { class: "dot" + (w.state === "running" ? " live" : "") })),
+    h("b", {}, "PR watcher"), h("span", {}, status.join(" · ")), button,
+    h("span", { class: "what muted" }, "Watches open PRs: sends failed CI or gate runs back to the agent, marks merges, " +
+      "and rebases + re-gates the other PRs after you merge one. It never merges."),
+    w.stop && h("span", { class: "w-alert", style: "flex-basis:100%" }, `Circuit breaker STOP is set: ${w.stop}. Fix the cause, then delete ${w.stop_path}.`),
+    w.problem && h("span", { class: "w-alert", style: "flex-basis:100%" }, `Cannot start: ${w.problem}.`),
+    log);
+}
+async function toggleWatcher(enable) {
+  if (enable && !confirm("Start the PR watcher (merge-bot)? It rebases, re-gates and force-pushes agent branches, " +
+                         "opens and updates PRs on GitHub, and queues rework. It never merges.")) return;
+  watcherBusy = true;
+  try { renderWatcher(await postJSON("/api/watcher", { enabled: enable })); showError(""); }
+  catch (e) { showError(`PR watcher: ${e.message}`); }
+  finally { watcherBusy = false; }
+}
+
+// ---------------------------------------------------------------- assign
+function assignBlock(t) {
+  if (!t.assignable) {
+    return h("p", { class: "muted" }, `For: ${t.agent_kind === "any" ? "any agent" : t.agent_kind}. ` +
+      `The agent can be changed only while no agent is running the task (now: ${t.status}).`);
+  }
+  const current = assignChoice[t.id] ?? t.agent_kind;
+  const options = agents.includes(t.agent_kind) ? agents : [...agents, t.agent_kind];
+  const select = h("select", { "aria-label": "Agent for this task",
+                               onchange: e => { assignChoice[t.id] = e.target.value; } },
+    options.map(a => {
+      const o = h("option", { value: a }, a === "any" ? "any agent" : (a === "claude" || a === "codex") ? `any ${a} agent` : a);
+      if (a === current) o.selected = true;
+      return o;
+    }));
+  const requeue = t.status !== "todo";
+  const msg = assignMsg[t.id];
+  return h("div", {},
+    h("div", { class: "assign", id: "assign" }, select,
+      h("button", { class: "btn primary", type: "button", onclick: () => assign(t, select.value, requeue) },
+        requeue ? "Assign and requeue" : "Assign")),
+    h("p", { class: "muted" }, requeue
+      ? `The task is ${t.status} and held by ${t.claimed_by || "no one"}. Assigning puts it back in Unclaimed for the ` +
+        "chosen agent; its branch and notes are kept."
+      : `Now: ${t.agent_kind === "any" ? "any agent" : t.agent_kind}. Only the chosen agent (or kind) can claim it.`),
+    msg && h("p", { class: "msg" + (msg.err ? " err" : "") }, msg.text));
+}
+async function assign(t, agent, requeue) {
+  if (requeue && !confirm(`Requeue ${t.id} for ${agent}? It goes back to Unclaimed; ${t.claimed_by || "the current agent"} loses it.`)) return;
+  try {
+    await postJSON(`/api/tasks/${encodeURIComponent(t.id)}/assign`, { agent });
+    assignMsg[t.id] = { text: `Assigned to ${agent}.` };
+    delete assignChoice[t.id];
+  } catch (e) { assignMsg[t.id] = { text: e.message, err: true }; }
+  pollDetail(t.id);
+}
+
+// ---------------------------------------------------------------- detail
+// One plain sentence for where the task stands, so an idle or unclaimed task never shows an empty panel.
+function stateLine(t) {
+  const who = t.claimed_by || "an agent";
+  switch (t.status) {
+    case "todo": return t.deps.length ? `Unclaimed. Waiting to be picked up; needs ${t.deps.join(", ")} merged first.`
+                                      : "Unclaimed. No agent has picked this task up yet.";
+    case "claimed": {
+      const last = t.timeline.length ? t.timeline[t.timeline.length - 1].at : null;
+      const quiet = minutesSince(last);
+      if (quiet >= STALE_MIN && quiet !== Infinity)
+        return `${who} holds this task, but nothing has been recorded for ${Math.round(quiet)} min (lease until ${t.lease_until ? clock(t.lease_until) : UNKNOWN}).`;
+      return `${who} is working on this task now.`;
+    }
+    case "rework": return `Idle. Sent back for rework; waiting for ${who} to pick it up again (attempt ${t.attempts + 1}).`;
+    case "paused": return `Idle. Paused after a usage limit; ${who} resumes it later.`;
+    case "ready": return "Agent finished. Waiting for the merge bot to verify it.";
+    case "verifying": return "Agent finished. The merge bot is verifying it now.";
+    case "pr_open": return `Agent finished. Pull request ${t.pr ? "#" + t.pr : ""} is open for human review.`;
+    case "needs_human": return "Idle. Needs a human decision; see the latest note below.";
+    case "merged": return "Finished: merged.";
+    case "done": return "Finished.";
+    case "cancelled": return "Cancelled.";
+    default: return `Status: ${t.status}.`;
+  }
+}
+
+function progressBlock(t) {
+  if (t.group === "finished") return h("p", { class: "muted" }, "Finished. Nothing is left.");
+  if (t.group === "unclaimed") return h("p", { class: "placeholder" }, "Not started. No agent has reported progress.");
+  const p = t.progress;
+  if (!p || (p.pct_done == null && !p.left)) {
+    return h("p", { class: "placeholder" }, t.group === "active"
+      ? "No progress reported yet. The agent has not written .agent/PROGRESS (or its runner predates progress tracking)."
+      : "No progress reported for the latest attempt.");
+  }
+  const pct = Number.isInteger(p.pct_done) ? p.pct_done : null;
+  return h("div", {},
+    pct !== null
+      ? [h("div", { class: "bar bigbar", role: "progressbar", "aria-valuenow": pct, "aria-valuemin": 0, "aria-valuemax": 100 },
+           h("div", { style: `width:${pct}%` })),
+         h("div", {}, h("b", {}, `≈${pct}% done`), ` · ≈${100 - pct}% left`, h("span", { class: "muted" }, " (agent's own estimate)"))]
+      : h("div", { class: "placeholder" }, "No percentage reported."),
+    h("div", {}, h("span", { class: "muted" }, "Left: "), p.left || h("span", { class: "placeholder" }, "not reported")),
+    h("div", { class: "muted" }, `Reported ${ago(p.at)} by ${p.by || UNKNOWN}`));
+}
+
+function logBlock(t) {
+  if (!t.timeline.length) return h("p", { class: "placeholder" }, "No activity recorded for this task.");
+  return h("ol", { class: "log" }, [...t.timeline].reverse().map(e =>
+    h("li", { title: `${e.at} · ${e.by}` }, h("span", { class: "t" }, clock(e.at)), h("span", { class: "k" }, e.kind),
+      h("span", { class: "txt" }, e.text))));
+}
+
+function renderDetail(t) {
+  const field = (label, v) => [h("dt", {}, label), h("dd", {}, v == null || v === "" || (Array.isArray(v) && !v.length) ? UNKNOWN : (Array.isArray(v) ? v.join(", ") : v))];
+  fill(document.getElementById("detail"),
+    h("div", { class: "head" },
+      h("div", {}, h("div", { class: `g-${t.group}` }, h("b", {}, t.id), " ", h("span", { class: "chip" }, t.status), " ",
+                     h("span", { class: "muted" }, groupLabel(t.group))),
+               h("h2", {}, t.title || UNKNOWN)),
+      h("button", { class: "close", type: "button", "aria-label": "Close", onclick: closeDetail }, "×")),
+    h("div", { class: `state g-${t.group}` }, stateLine(t)),
+    h("h3", {}, "Agent"), assignBlock(t),
+    h("h3", {}, "Progress"), h("div", { class: `g-${t.group}` }, progressBlock(t)),
+    h("h3", {}, "Recent actions"), logBlock(t),
+    h("h3", {}, "Task"),
+    h("dl", {}, field("Claimed by", t.claimed_by), field("Agent kind", t.agent_kind), field("Type", t.type),
+      field("Attempts", String(t.attempts)), field("Lease until", t.lease_until && `${clock(t.lease_until)} (${t.lease_until})`),
+      field("Branch", t.branch), field("PR", t.pr && `#${t.pr}`), field("Depends on", t.deps), field("Spec", t.spec),
+      field("Accept", t.accept), field("Owns", t.owns)),
+    t.notes.length ? [h("h3", {}, "Latest notes"),
+      h("div", { class: "notes" }, [...t.notes].reverse().map(n =>
+        h("details", {}, h("summary", {}, `${clock(n.at)} · ${n.by} · ${ago(n.at)}`), h("p", {}, n.text))))] : null);
+}
+
+async function pollDetail(id) {
+  clearTimeout(detailTimer);
+  if (id !== selected) return;
+  const editing = document.activeElement && document.activeElement.closest("#assign");
+  try {
+    const t = (await getJSON(`/api/tasks/${encodeURIComponent(id)}`)).task;
+    if (!editing) renderDetail(t);   // a re-render would close an open dropdown
+    showError("");
+  }
+  catch (e) { showError(`Task ${id}: ${e.message}`); }
+  if (id === selected) detailTimer = setTimeout(() => pollDetail(id), DETAIL_POLL_MS);
+}
+
+function openDetail(id) {
+  selected = id;
+  history.replaceState(null, "", "#" + encodeURIComponent(id));
+  if (lastBoard) renderBoard(lastBoard);
+  const panel = document.getElementById("detail");
+  panel.classList.add("open");
+  panel.replaceChildren(h("p", { class: "muted" }, `Loading ${id}…`));
+  pollDetail(id);
+}
+function closeDetail() {
+  selected = null; clearTimeout(detailTimer);
+  history.replaceState(null, "", location.pathname);
+  document.getElementById("detail").classList.remove("open");
+  if (lastBoard) renderBoard(lastBoard);
+}
+document.addEventListener("keydown", e => { if (e.key === "Escape" && selected) closeDetail(); });
+window.addEventListener("hashchange", () => {   // back/forward or a pasted #T-016 link
+  const id = decodeURIComponent(location.hash.slice(1));
+  if (id && id !== selected) openDetail(id); else if (!id && selected) closeDetail();
+});
+
+pollBoard();
+if (selected) openDetail(selected);
+</script>
+</body>
+</html>

@@ -41,6 +41,9 @@ run_agent() {  # $1 = rw|ro, $2 = prompt. Final message -> .agent/out.md, transc
   esac
 }
 
+# One activity line on the dashboard (board.py progress). Best effort: never fails the run.
+act() { board progress "$1" --agent "$AGENT" --action "$2" >/dev/null 2>&1 || true; }
+
 hit_limit() { grep -qiE "$LIMIT_RE" .agent/run.log .agent/out.md 2>/dev/null; }
 
 checkout_task_branch() {  # $1 = branch. Reuse bot-rebased remote, else local, else new from main.
@@ -60,6 +63,7 @@ run_code() {
   br=$(board get "$id" --field branch); attempts=$(board get "$id" --field attempts)
   if ! checkout_task_branch "$br"; then
     board set "$id" needs_human --agent "$AGENT" --note "runner: cannot switch to $br" >/dev/null; return; fi
+  act "$id" "rebasing $br on origin/main"
   if ! git rebase -q origin/main >/dev/null 2>&1; then
     local files; files=$(git diff --name-only --diff-filter=U | tr '\n' ' '); git rebase --abort
     board set "$id" needs_human --agent "$AGENT" --note "runner: $br conflicts with origin/main in: $files" >/dev/null; return
@@ -73,13 +77,16 @@ run_code() {
 3. Change only files matching the globs in .agent/owns.txt. Do not commit, push, switch branches or touch the board.
 4. Done means: the task's accept command passes AND 'bash scripts/gate.sh --fast --owns .agent/owns.txt' exits 0. If Git Bash cannot start in your sandbox, use the fallback in AGENTS.md section 2 instead of the gate: that still counts as done, because this runner re-runs the real gate and the accept command after your session. Write 'STATUS: blocked' only for something a human must decide (a path you do not own, a wrong or impossible spec).
 5. Finish by writing .agent/RESULT.md. First line exactly 'STATUS: done' or 'STATUS: blocked'. Then: what changed, tests added, commands run with results, open questions for the human reviewer.
+6. After each milestone, overwrite .agent/PROGRESS with exactly two lines: 'done: <your estimate, 0-100, of how much of this task is complete>' and 'left: <one line: what is still left>'. It only feeds the progress dashboard.
 $extra"
   log "working $id on $br (attempt $((attempts + 1)))"
+  act "$id" "$KIND session started (attempt $((attempts + 1)))"
   run_agent rw "$prompt"; rc=$?
   cp .agent/run.log ".agent/$id.run.log" 2>/dev/null
 
   status=$(sed -n '1s/^STATUS: *//p' .agent/RESULT.md 2>/dev/null | tr -d '\r ')
   summary=$(sed -n '2,80p' .agent/RESULT.md 2>/dev/null)
+  act "$id" "$KIND session ended: exit=$rc STATUS=${status:-none}"
   if [[ -n $(git status --porcelain) ]]; then
     git add -A && git commit -q -m "$id: $(board get "$id" --field title)" -m "Agent: $AGENT"
   fi
@@ -95,10 +102,12 @@ $extra"
     board set "$id" rework --agent "$AGENT" --note "runner: agent exit=$rc status='${status:-none}' commits=$commits. $(tail -n 20 .agent/run.log 2>/dev/null)" >/dev/null
     return
   fi
+  act "$id" "running gate"
   gate --fast --branch "$br" --owns .agent/owns.txt > ".agent/$id.gate.log" 2>&1; grc=$?
   local accept; accept=$(board get "$id" --field accept)
   if (( grc == 0 )) && [[ -n $accept ]]; then   # the agent's "it passes" is a claim: run the task's own check
     { echo; echo "== accept: $accept"; } >> ".agent/$id.gate.log"
+    act "$id" "running accept: $accept"
     ( source "$BIN/env.sh" 2>/dev/null; bash -c "$accept" ) >> ".agent/$id.gate.log" 2>&1 || grc=1
   fi
   case $grc in
@@ -115,6 +124,7 @@ run_review() {  # cross-model review of another agent's PR. Read-only; output be
   if ! git switch -q --detach "origin/$target" 2>/dev/null; then
     board set "$id" needs_human --agent "$AGENT" --note "runner: origin/$target not found" >/dev/null; return; fi
   git diff origin/main...HEAD > .agent/REVIEW.diff
+  act "$id" "$KIND review session started for PR #$pr"
   run_agent ro "You are reviewing pull request #$pr, written by a different AI agent. The diff is in .agent/REVIEW.diff; the task spec is $spec; project rules are in AGENTS.md.
 Do not modify any file. Look for: correctness bugs, missing or weak tests for the spec's acceptance criteria, coroutine/lifecycle/threading mistakes, Room/migration risks, and AGENTS.md violations. No style nits.
 Reply with: first line 'VERDICT: LGTM' or 'VERDICT: CHANGES SUGGESTED' or 'VERDICT: BLOCKER'; then at most 12 findings, each as 'path:line - problem - concrete fix'."
@@ -137,10 +147,16 @@ while (( n < MAX_TASKS )); do
   id=$(board claim --agent "$AGENT" --kind "$KIND"); rc=$?
   if (( rc == 3 )); then sleep "$IDLE_SLEEP"; continue; fi
   (( rc == 0 )) || { log "claim failed (rc=$rc)"; exit 1; }
-  board get "$id" > .agent/TASK.json; rm -f .agent/RESULT.md
+  board get "$id" > .agent/TASK.json; rm -f .agent/RESULT.md .agent/PROGRESS .agent/.progress-sent
+  # Read by the PreToolUse hook in claude-agent-settings.json, which logs each command to the dashboard.
+  export BOARD_TASK=$id BOARD_AGENT=$AGENT BOARD_PY=$PY
   log "claimed $id: $(board get "$id" --field title)"
   # Heartbeat every 10 min; checks every 30 s that this loop is still alive, so it never outlives a killed loop.
+  # Also forwards the agent's .agent/PROGRESS estimate to the board when the file changes.
   ( loop=$$ k=0; while kill -0 "$loop" 2>/dev/null; do sleep 30; k=$((k + 1))
+      if [[ -f .agent/PROGRESS && .agent/PROGRESS -nt .agent/.progress-sent ]]; then
+        touch .agent/.progress-sent
+        board progress "$id" --agent "$AGENT" --from-file .agent/PROGRESS >/dev/null 2>&1; fi
       (( k % 20 == 0 )) && { board heartbeat "$id" --agent "$AGENT" >/dev/null 2>&1 || exit 0; }; done ) & hb=$!
   trap 'kill "$hb" 2>/dev/null' EXIT
   if [[ $(board get "$id" --field type) == review ]]; then run_review "$id"; else run_code "$id"; fi

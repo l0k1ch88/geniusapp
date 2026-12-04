@@ -53,5 +53,19 @@
       "Edit(gradle/wrapper/**)",
       "Edit(**/lint-baseline.xml)"
     ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 10,
+            "command": "[ -n \"$BOARD_TASK\" ] && \"${BOARD_PY:-python}\" \"$BOARD_DIR/bin/board.py\" progress \"$BOARD_TASK\" --agent \"$BOARD_AGENT\" --hook >/dev/null 2>&1; exit 0"
+          }
+        ]
+      }
+    ]
   }
 }
