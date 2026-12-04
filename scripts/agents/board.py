@@ -197,26 +197,45 @@ def cmd_add(a):
     print(a.id)
 
 
+def start_blocker(t, tasks):
+    """Why a todo task cannot start now (unmerged deps, or owned paths held by another task), or None.
+    Shared by `claim` and the dashboard's Start button so the two can never disagree."""
+    by_id = {x["id"]: x for x in tasks}
+    unmerged = [d for d in t.get("deps", []) if by_id.get(d, {}).get("status") != "merged"]
+    if unmerged:
+        return f"waiting for {', '.join(unmerged)} to be merged"
+    for h in tasks:
+        if h["id"] != t["id"] and h["status"] in HOLDS_PATHS and overlaps(t.get("owns", []), h.get("owns", [])):
+            return f"its owned paths overlap {h['id']} ({h['status']})"
+    return None
+
+
 def cmd_claim(a):
-    """Atomically pick the best claimable task for this agent. Prints its id; exit 3 if none."""
+    """Atomically pick the best claimable task for this agent (or only --only). Prints its id; exit 3 if none."""
     with Lock():
         db = load()
-        by_id = {t["id"]: t for t in db["tasks"]}
-        holders = [t for t in db["tasks"] if t["status"] in HOLDS_PATHS]
 
         def eligible(t):
+            if a.only and t["id"] != a.only:
+                return False
             if t["status"] in ("rework", "paused"):
                 return t.get("claimed_by") == a.agent  # resumes go back to the same agent
             if t["status"] != "todo" or t.get("agent", "any") not in ("any", a.kind, a.agent):
                 return False
-            if any(by_id.get(d, {}).get("status") != "merged" for d in t.get("deps", [])):
-                return False
-            return not any(overlaps(t.get("owns", []), h.get("owns", []))
-                           for h in holders if h["id"] != t["id"])
+            return start_blocker(t, db["tasks"]) is None
 
         cands = sorted((t for t in db["tasks"] if eligible(t)),
                        key=lambda t: (t["status"] == "todo", t.get("prio", 5), t["id"]))
         if not cands:
+            if a.only:  # say why, so a runner started for one task can log it
+                t = next((x for x in db["tasks"] if x["id"] == a.only), None)
+                why = ("no such task" if t is None else
+                       f"status is {t['status']}" if t["status"] not in ("todo", "rework", "paused") else
+                       f"it is for {t.get('agent', 'any')}" if t["status"] == "todo" and
+                       t.get("agent", "any") not in ("any", a.kind, a.agent) else
+                       f"held by {t.get('claimed_by')}" if t["status"] != "todo" else
+                       start_blocker(t, db["tasks"]) or "not eligible")
+                print(f"board: {a.only} cannot be claimed by {a.agent}: {why}", file=sys.stderr)
             sys.exit(3)
         t = cands[0]
         t["status"] = "claimed"
@@ -431,6 +450,7 @@ def main():
     s = sub.add_parser("claim", help="atomically claim the next eligible task (exit 3 if none)")
     s.add_argument("--agent", required=True, help="agent instance id, e.g. claude-1")
     s.add_argument("--kind", required=True, choices=["claude", "codex"])
+    s.add_argument("--only", help="claim this task id or nothing (the dashboard's Start button)")
     s.set_defaults(fn=cmd_claim)
 
     s = sub.add_parser("assign", help="choose who works on a task (any | claude | codex | an instance like claude-1)")
