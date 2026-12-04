@@ -28,6 +28,7 @@ import app.versecards.sync.CardTimingMapper
 import app.versecards.sync.LrcDocument
 import app.versecards.sync.LrclibError
 import app.versecards.sync.LyricsSignature
+import app.versecards.sync.SyncManager
 import app.versecards.sync.SyncMode
 import app.versecards.sync.SyncState
 import app.versecards.sync.UnavailableReason
@@ -93,7 +94,11 @@ private fun capImportedLrc(lrc: String): String {
  * project; they all operate on the shared [ProjectSession], so they always agree.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
-class ProjectViewModel(private val projectId: String, private val container: AppContainer) : ViewModel() {
+class ProjectViewModel(
+    private val projectId: String,
+    private val container: AppContainer,
+    private val syncManager: SyncManager = container.syncManager,
+) : ViewModel() {
     private val ops = container.cardOperations
     private val session = MutableStateFlow<ProjectSession?>(null)
     val loadState = MutableStateFlow<LoadState>(LoadState.Loading)
@@ -111,7 +116,7 @@ class ProjectViewModel(private val projectId: String, private val container: App
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     private val alignmentDeclined = MutableStateFlow(false)
-    val syncState: StateFlow<SyncState> = combine(container.syncManager.status, alignmentDeclined) { states, declined ->
+    val syncState: StateFlow<SyncState> = combine(syncManager.status, alignmentDeclined) { states, declined ->
         when (val state = states[projectId] ?: SyncState.Idle) {
             SyncState.Idle -> if (declined) SyncState.Unavailable(UnavailableReason.ALIGNMENT_DECLINED) else state
             else -> state
@@ -509,23 +514,23 @@ class ProjectViewModel(private val projectId: String, private val container: App
 
     fun syncTimings() {
         alignmentDeclined.value = false
-        container.syncManager.sync(projectId, SyncMode.AUTO)
+        syncManager.sync(projectId, SyncMode.AUTO)
     }
 
     fun confirmAlignment() {
-        if (container.syncManager.status.value[projectId] !is SyncState.AwaitingConsent) return
+        if (syncManager.status.value[projectId] !is SyncState.AwaitingConsent) return
         alignmentDeclined.value = false
-        container.syncManager.sync(projectId, SyncMode.ALIGN_NOW)
+        syncManager.sync(projectId, SyncMode.ALIGN_NOW)
     }
 
     fun declineAlignment() {
-        container.syncManager.reset(projectId)
+        syncManager.reset(projectId)
         alignmentDeclined.value = true
     }
 
     fun cancelSync() {
         alignmentDeclined.value = false
-        container.syncManager.cancel(projectId)
+        syncManager.cancel(projectId)
     }
 
     private fun validSyncedLyrics(project: Project): SyncedLyrics? = project.syncedLyrics?.takeIf {

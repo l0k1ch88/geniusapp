@@ -1,5 +1,6 @@
 package app.versecards.ui
 
+import androidx.activity.compose.setContent
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -8,6 +9,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -16,9 +18,11 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.versecards.AppContainer
-import app.versecards.BuildConfig
 import app.versecards.MainActivity
 import app.versecards.appContainer
 import app.versecards.model.BeatGrid
@@ -27,11 +31,17 @@ import app.versecards.model.Card
 import app.versecards.model.Project
 import app.versecards.model.TimingSource
 import app.versecards.model.VideoSettings
+import app.versecards.sync.AlignmentClient
 import app.versecards.sync.HttpRequest
 import app.versecards.sync.HttpResponse
 import app.versecards.sync.HttpTransport
+import app.versecards.sync.LrclibClient
 import app.versecards.sync.LrclibRecord
+import app.versecards.sync.SyncManager
+import app.versecards.sync.SyncRepository
 import app.versecards.sync.SyncState
+import app.versecards.ui.editor.ProjectEditorScreen
+import app.versecards.ui.theme.VerseCardsTheme
 import java.io.RandomAccessFile
 import java.net.URI
 import java.nio.ByteBuffer
@@ -67,27 +77,31 @@ class VideoSyncUiTest {
     private val requests = CopyOnWriteArrayList<HttpRequest>()
     private lateinit var container: AppContainer
     private lateinit var originalTransport: HttpTransport
+    private lateinit var syncManager: SyncManager
     private var syncedResponse: String? = lrc
+    private val fakeTransport = object : HttpTransport {
+        override suspend fun execute(request: HttpRequest, maxBodyBytes: Long): HttpResponse {
+            requests += request
+            val uri = URI(request.url)
+            assertEquals("GET", request.method)
+            assertEquals("lrclib.net", uri.host)
+            assertEquals("/api/get", uri.path)
+            val record = LrclibRecord(7L, title, artist, "", 30.0, false, lyrics, syncedResponse)
+            return HttpResponse(200, emptyMap(), Json.encodeToString(record).encodeToByteArray())
+        }
+    }
 
     @Before
     fun installTransport() {
         container = rule.activity.appContainer
         originalTransport = container.httpTransport
-        container.httpTransport = object : HttpTransport {
-            override suspend fun execute(request: HttpRequest, maxBodyBytes: Long): HttpResponse {
-                requests += request
-                val uri = URI(request.url)
-                assertEquals("lrclib.net", uri.host)
-                assertEquals("/api/get", uri.path)
-                val record = LrclibRecord(7L, title, artist, "", 30.0, false, lyrics, syncedResponse)
-                return HttpResponse(200, emptyMap(), Json.encodeToString(record).encodeToByteArray())
-            }
-        }
+        container.httpTransport = fakeTransport
+        syncManager = container.syncManager
     }
 
     @After
     fun removeFixture() {
-        rule.runOnIdle { container.syncManager.reset(id) }
+        rule.runOnIdle { syncManager.reset(id) }
         container.httpTransport = originalTransport
         runBlocking { container.repository.delete(id) }
         container.audio.fileFor(audioName).delete()
@@ -107,21 +121,19 @@ class VideoSyncUiTest {
 
     @Test
     fun syncAutomatically_noSynced_asksConsent_notNow_showsDeclined() {
-        val host = requireNotNull(URI(BuildConfig.ALIGN_BASE_URL).host) {
-            "Build with versecards.alignUrl configured to exercise the consent dialog"
-        }
         syncedResponse = null
-        openVideo()
+        val host = "alignment.example.test"
+        openVideoWithAlignment(host)
         sync()
 
-        rule.waitUntil(5_000) { container.syncManager.status.value[id] is SyncState.AwaitingConsent }
+        rule.waitUntil(5_000) { syncManager.status.value[id] is SyncState.AwaitingConsent }
         rule.onNodeWithText("Upload Test song.wav (1.32 MB) and the lyrics to $host for alignment? The server deletes them when it's done.")
             .assertIsDisplayed()
         rule.onNodeWithText("Upload").assertHasClickAction()
         rule.onNodeWithText("Not now").performClick()
         show("Couldn't sync: Upload declined. Retry to align the song, or tap to sync.").assertIsDisplayed()
         show("Retry").assertHasClickAction()
-        assertEquals(SyncState.Idle, container.syncManager.status.value[id])
+        assertEquals(SyncState.Idle, syncManager.status.value[id])
         assertTrue(savedVideo().cardTimings.isEmpty())
         assertEquals(1, requests.size)
     }
@@ -139,7 +151,7 @@ class VideoSyncUiTest {
 
         show("Sync automatically").performClick()
         rule.onNodeWithText("Replace timings").performClick()
-        rule.waitUntil(5_000) { container.syncManager.status.value[id] is SyncState.Synced }
+        rule.waitUntil(5_000) { syncManager.status.value[id] is SyncState.Synced }
         assertEquals(recordedTimings, awaitSaved { it.timingSource == TimingSource.LRCLIB }.cardTimings)
         rule.onNodeWithContentDescription("Undo sync timings").performClick()
         assertEquals(manual, awaitSaved { it.timingSource == TimingSource.MANUAL }.cardTimings)
@@ -207,6 +219,44 @@ class VideoSyncUiTest {
     }
 
     private fun openVideo(video: VideoSettings = VideoSettings()) {
+        saveFixture(video)
+        val projectsList = hasScrollAction()
+        rule.waitUntil(10_000) { rule.onAllNodes(projectsList).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNode(projectsList).performScrollToNode(hasText(title))
+        rule.onNodeWithText(title).assertIsDisplayed().performClick()
+        selectTab("Video")
+    }
+
+    private fun openVideoWithAlignment(host: String) {
+        saveFixture(VideoSettings())
+        val userAgent = "VerseCards instrumentation"
+        val repository = SyncRepository(
+            LrclibClient(fakeTransport, userAgent),
+            AlignmentClient(fakeTransport, "https://$host", userAgent),
+            { container.audio.fileFor(it).takeIf { file -> file.isFile } },
+        )
+        syncManager = SyncManager(repository, container.sessions, container.appScope)
+        val activity = rule.activity
+        rule.runOnUiThread {
+            activity.setContent {
+                VerseCardsTheme {
+                    ProjectEditorScreen(
+                        vm = viewModel(factory = viewModelFactory {
+                            initializer { ProjectViewModel(id, container, syncManager) }
+                        }),
+                        onBack = {},
+                        onOpenCard = {},
+                        onPreview = {},
+                        onVideoPlayer = {},
+                        onEditBreaks = {},
+                    )
+                }
+            }
+        }
+        selectTab("Video")
+    }
+
+    private fun saveFixture(video: VideoSettings) {
         val now = System.currentTimeMillis()
         val project = Project(
             id = id, title = title, artist = artist, lyrics = lyrics, cards = cards, createdAt = now, updatedAt = now,
@@ -214,9 +264,6 @@ class VideoSyncUiTest {
         )
         writeSong()
         runBlocking { container.repository.save(project) }
-        rule.waitUntil(10_000) { rule.onAllNodes(hasText(title)).fetchSemanticsNodes().isNotEmpty() }
-        rule.onNodeWithText(title).performClick()
-        selectTab("Video")
     }
 
     private fun selectTab(text: String) {
@@ -228,7 +275,7 @@ class VideoSyncUiTest {
     private fun sync() {
         show("Sync automatically").performClick()
         rule.waitUntil(5_000) {
-            val state = container.syncManager.status.value[id]
+            val state = syncManager.status.value[id]
             state is SyncState.Synced || state is SyncState.AwaitingConsent || state is SyncState.Unavailable
         }
     }
