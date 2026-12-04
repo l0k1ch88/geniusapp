@@ -99,6 +99,8 @@
                    background: var(--bg); color: var(--text); }
   .msg { font-size: 12px; }
   .msg.err { color: var(--blocked); }
+  details pre.runlog { margin: 6px 0 0; max-height: 220px; overflow: auto; background: var(--bg); padding: 6px 8px;
+                       border-radius: 4px; font: 12px/1.45 ui-monospace, "Cascadia Mono", Consolas, monospace; white-space: pre-wrap; }
 </style>
 </head>
 <body>
@@ -118,7 +120,7 @@ const BOARD_POLL_MS = 5000, DETAIL_POLL_MS = 3000;
 const STALE_MIN = 10;   // an in-progress task with no activity for this long is called out, not hidden
 const UNKNOWN = "—";
 const TOKEN = document.querySelector('meta[name="board-token"]').content;
-let agents = ["any"], assignChoice = {}, assignMsg = {}, watcherLogOpen = false, watcherBusy = false;
+let agents = ["any"], assignChoice = {}, assignMsg = {}, watcherLogOpen = false, watcherBusy = false, runnerLogOpen = false;
 let groups = [], lastBoard = null, selected = decodeURIComponent(location.hash.slice(1)) || null, detailTimer = null;
 
 // DOM helper: text always goes in through textContent, so task titles and notes can't inject markup.
@@ -238,39 +240,81 @@ async function toggleWatcher(enable) {
   finally { watcherBusy = false; }
 }
 
-// ---------------------------------------------------------------- assign
+// ---------------------------------------------------------------- assign + start
+const isInstance = a => /^(claude|codex)-/.test(a || "");
+const agentLabel = a => a === "any" ? "any agent" : (a === "claude" || a === "codex") ? `any ${a} agent` : a;
+
+// Why Start is not possible for this choice, or null. The server re-checks all of it.
+function startProblem(t, sel) {
+  if (!isInstance(sel)) return "To start now, pick one agent (such as claude-1). A kind or \"any agent\" only waits for a loop that is already running.";
+  const r = t.runners[sel];
+  if (!r) return `${sel} has no worktree; create it with scripts/agents/setup.sh ${sel}.`;
+  if (r.state !== "idle") return `${sel} is busy: its loop is ${r.state}.`;
+  if (t.start_blocker) return `Cannot start yet: ${t.start_blocker}.`;
+  return null;
+}
+
+function runnerBlock(t, agent) {
+  const r = agent && t.runners[agent];
+  if (!r) return null;
+  const log = h("details", { ontoggle: e => { runnerLogOpen = e.target.open; } },
+    h("summary", { class: "muted" }, `${agent} loop: ${r.state}${r.info ? " · " + r.info : ""}`),
+    h("pre", { class: "runlog" }, r.log_tail.length ? r.log_tail.join("\n") : "No log yet. Only loops started from this page log here."));
+  if (runnerLogOpen) log.open = true;
+  return log;
+}
+
 function assignBlock(t) {
   if (!t.assignable) {
-    return h("p", { class: "muted" }, `For: ${t.agent_kind === "any" ? "any agent" : t.agent_kind}. ` +
-      `The agent can be changed only while no agent is running the task (now: ${t.status}).`);
+    return h("div", {},
+      h("p", { class: "muted" }, `For: ${agentLabel(t.agent_kind)}. ` +
+        `The agent can be changed only while no agent is running the task (now: ${t.status}).`),
+      runnerBlock(t, t.claimed_by));
   }
   const current = assignChoice[t.id] ?? t.agent_kind;
   const options = agents.includes(t.agent_kind) ? agents : [...agents, t.agent_kind];
   const select = h("select", { "aria-label": "Agent for this task",
-                               onchange: e => { assignChoice[t.id] = e.target.value; } },
+                               onchange: e => { assignChoice[t.id] = e.target.value; e.target.blur(); pollDetail(t.id); } },
     options.map(a => {
-      const o = h("option", { value: a }, a === "any" ? "any agent" : (a === "claude" || a === "codex") ? `any ${a} agent` : a);
+      const o = h("option", { value: a }, agentLabel(a));
       if (a === current) o.selected = true;
       return o;
     }));
   const requeue = t.status !== "todo";
+  const problem = startProblem(t, current);
   const msg = assignMsg[t.id];
   return h("div", {},
     h("div", { class: "assign", id: "assign" }, select,
-      h("button", { class: "btn primary", type: "button", onclick: () => assign(t, select.value, requeue) },
-        requeue ? "Assign and requeue" : "Assign")),
+      h("button", { class: "btn", type: "button", onclick: () => assign(t, select.value, requeue) },
+        requeue ? "Assign and requeue" : "Assign"),
+      h("button", { class: "btn primary", type: "button", onclick: () => startTask(t, select.value),
+                    ...(problem ? { disabled: "", title: problem } : {}) }, "Start now")),
     h("p", { class: "muted" }, requeue
       ? `The task is ${t.status} and held by ${t.claimed_by || "no one"}. Assigning puts it back in Unclaimed for the ` +
         "chosen agent; its branch and notes are kept."
-      : `Now: ${t.agent_kind === "any" ? "any agent" : t.agent_kind}. Only the chosen agent (or kind) can claim it.`),
-    msg && h("p", { class: "msg" + (msg.err ? " err" : "") }, msg.text));
+      : `Now: ${agentLabel(t.agent_kind)}. Only the chosen agent (or kind) can claim it.`),
+    problem && h("p", { class: "muted" }, problem),
+    msg && h("p", { class: "msg" + (msg.err ? " err" : "") }, msg.text),
+    runnerBlock(t, isInstance(current) ? current : t.claimed_by));
 }
 async function assign(t, agent, requeue) {
   if (requeue && !confirm(`Requeue ${t.id} for ${agent}? It goes back to Unclaimed; ${t.claimed_by || "the current agent"} loses it.`)) return;
   try {
     await postJSON(`/api/tasks/${encodeURIComponent(t.id)}/assign`, { agent });
-    assignMsg[t.id] = { text: `Assigned to ${agent}.` };
+    assignMsg[t.id] = { text: `Assigned to ${agentLabel(agent)}.` };
     delete assignChoice[t.id];
+  } catch (e) { assignMsg[t.id] = { text: e.message, err: true }; }
+  pollDetail(t.id);
+}
+async function startTask(t, agent) {
+  if (!confirm(`Start ${t.id} with ${agent} now?\n\nThis pins the task to ${agent} and runs its agent loop in its worktree ` +
+               `for this one task. The ${agent.split("-")[0]} CLI does the work on your subscription; the loop commits ` +
+               "locally and hands off to the PR watcher. It never pushes or merges.")) return;
+  try {
+    const r = await postJSON(`/api/tasks/${encodeURIComponent(t.id)}/start`, { agent });
+    assignMsg[t.id] = { text: `${r.status[0].toUpperCase()}${r.status.slice(1)}. It claims the task within a few seconds.` };
+    assignChoice[t.id] = agent;
+    runnerLogOpen = true;
   } catch (e) { assignMsg[t.id] = { text: e.message, err: true }; }
   pollDetail(t.id);
 }
