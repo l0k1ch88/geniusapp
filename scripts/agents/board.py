@@ -22,6 +22,7 @@ Run `python board.py -h` for commands.
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -34,6 +35,10 @@ STATUSES = {"todo", "claimed", "ready", "verifying", "pr_open", "rework", "pause
 HOLDS_PATHS = {"claimed", "ready", "verifying", "pr_open", "rework", "paused", "needs_human"}
 # Statuses an agent runner may set on a task it holds. Everything else is bot or human only.
 AGENT_MAY_SET = {"ready", "rework", "paused", "needs_human", "done", "todo"}
+# Who may claim a task: any agent, one kind, or one agent instance (an agent-loop id such as claude-1).
+AGENT_RE = re.compile(r"^(any|claude|codex|(claude|codex)-[A-Za-z0-9_.-]{1,32})$")
+# A human may (re)assign a task only while no agent is running it; non-todo ones go back to todo.
+REASSIGNABLE = {"todo", "rework", "paused", "needs_human"}
 LEASE_MIN = int(os.environ.get("BOARD_LEASE_MIN", "60"))
 MAX_ATTEMPTS = int(os.environ.get("BOARD_MAX_ATTEMPTS", "3"))
 MAX_NOTES, MAX_NOTE_CHARS = 25, 6000
@@ -202,7 +207,7 @@ def cmd_claim(a):
         def eligible(t):
             if t["status"] in ("rework", "paused"):
                 return t.get("claimed_by") == a.agent  # resumes go back to the same agent
-            if t["status"] != "todo" or t.get("agent", "any") not in ("any", a.kind):
+            if t["status"] != "todo" or t.get("agent", "any") not in ("any", a.kind, a.agent):
                 return False
             if any(by_id.get(d, {}).get("status") != "merged" for d in t.get("deps", [])):
                 return False
@@ -223,6 +228,28 @@ def cmd_claim(a):
         save(db)
         event("claim", id=t["id"], agent=a.agent)
     print(t["id"])
+
+
+def cmd_assign(a):
+    """Choose who works on a task: 'any', a kind, or one instance. Requeues an idle held task as todo."""
+    if not AGENT_RE.match(a.to):
+        die(f"agent must be any, claude, codex or an instance like claude-1; got {a.to!r}")
+    with Lock():
+        db = load()
+        t = find(db, a.id)
+        status = t["status"]
+        if status not in REASSIGNABLE:
+            die(f"{a.id} is {status}; only {sorted(REASSIGNABLE)} tasks can be reassigned", 4)
+        prev = t.get("agent", "any")
+        t["agent"] = a.to
+        note = f"assigned to {a.to} (was {prev})"
+        if status != "todo":  # held but idle: release it so the chosen agent can claim it; branch is kept
+            t["status"], t["claimed_by"], t["lease_until"] = "todo", None, None
+            note += f"; requeued from {status}"
+        add_note(t, a.by, note)
+        save(db)
+        event("assign", id=a.id, agent=a.to, by=a.by)
+    print(t["status"])
 
 
 def cmd_heartbeat(a):
@@ -390,7 +417,8 @@ def main():
     s.add_argument("id")
     s.add_argument("--title", required=True)
     s.add_argument("--type", choices=["code", "review"], default="code")
-    s.add_argument("--agent", choices=["claude", "codex", "any"], default="any")
+    s.add_argument("--agent", choices=["claude", "codex", "any"], default="any",
+                   help="kind; use `assign` to pin one instance such as claude-1")
     s.add_argument("--prio", type=int, default=5, help="lower runs first")
     s.add_argument("--spec", default="", help="path of the spec file, committed on main")
     s.add_argument("--owns", nargs="*", default=[], help="globs of paths this task may change")
@@ -404,6 +432,12 @@ def main():
     s.add_argument("--agent", required=True, help="agent instance id, e.g. claude-1")
     s.add_argument("--kind", required=True, choices=["claude", "codex"])
     s.set_defaults(fn=cmd_claim)
+
+    s = sub.add_parser("assign", help="choose who works on a task (any | claude | codex | an instance like claude-1)")
+    s.add_argument("id")
+    s.add_argument("to", metavar="AGENT")
+    s.add_argument("--by", default="human", help="author label for the note")
+    s.set_defaults(fn=cmd_assign)
 
     s = sub.add_parser("heartbeat", help="extend the lease on a claimed task")
     s.add_argument("id")

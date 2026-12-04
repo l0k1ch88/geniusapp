@@ -5,7 +5,12 @@
 #
 # Each tick: reap dead claims -> keep main verified -> take ONE 'ready' task: rebase onto origin/main,
 # run the gate (main's copy), push the agent/* branch, open or update its PR -> sync PR state back to
-# the board (merged / closed / changes requested / behind main).
+# the board (merged / closed / changes requested / CI gate failed / behind main).
+# After a human merges a PR, every other open PR that is now behind main is rebased, re-gated and pushed.
+#
+# The dashboard's "PR watcher" switch controls this loop through two files in the board dir:
+#   watcher.off    present = disabled: the bot exits at its next check, never in the middle of a step
+#   watcher.alive  touched every 20 s while a bot runs (also stops a second bot from starting)
 #
 # It NEVER: merges or approves a PR, pushes to main, edits code, resolves conflicts, retries forever,
 # force-pushes over a commit it did not push itself, or changes repo settings.
@@ -22,6 +27,8 @@ GRAPHIFY_SEVERITIES=${GRAPHIFY_SEVERITIES:-P0|P1|P2}
 GRAPHIFY_SETTLE=${GRAPHIFY_SETTLE:-180}        # seconds to wait after the check completes for inline comments
 BASE_BRANCH=main
 LOGS=$BOARD_DIR/logs; mkdir -p "$LOGS"
+WATCHER_OFF=$BOARD_DIR/watcher.off
+ALIVE=$BOARD_DIR/watcher.alive
 last_green=""; consec=0
 
 notify() { :; }   # hook, e.g. on Windows: powershell.exe -NoProfile -c "[console]::beep(800,400)"
@@ -132,13 +139,38 @@ ${findings:-check concluded '$concl'; see the Graphify review on the PR}" >/dev/
   return 0
 }
 
+# CI (the PR's required "gate" check, or any other failed check except Graphify) failed on the PR head:
+# send the failing log back to the agent as a rework note, once per commit. Returns 0 if sent to rework.
+ci_gate() {
+  local id=$1 num=$2 sha=$3 seen failed runid logs=""
+  [[ -z $sha ]] && return 1
+  seen=$(board get "$id" --field ci_seen); [[ $sha == "$seen" ]] && return 1
+  failed=$(gh api "repos/{owner}/{repo}/commits/$sha/check-runs" -q '[.check_runs[]
+            | select(.status=="completed" and (.conclusion=="failure" or .conclusion=="timed_out") and .name!="Graphify")
+            | .name] | unique | join(", ")' 2>/dev/null)
+  [[ -z $failed ]] && return 1
+  runid=$(gh run list --commit "$sha" --json databaseId,conclusion \
+            -q '[.[] | select(.conclusion=="failure")] | first | .databaseId // empty' 2>/dev/null)
+  [[ -n $runid ]] && logs=$(gh run view "$runid" --log-failed 2>/dev/null | tail -n 60)
+  board set "$id" rework --by bot --field "ci_seen=$sha" --note "CI failed on PR #$num (${sha:0:7}): $failed
+${logs:-See the failed checks on the PR.}" >/dev/null
+  log "$id -> rework (CI failed: $failed)"
+  return 0
+}
+
+behind_main() {  # $1 branch. GitHub reports BEHIND only when the ruleset requires up-to-date branches; ask git.
+  git show-ref -q --verify "refs/remotes/origin/$1" && ! git merge-base --is-ancestor "origin/$BASE_BRANCH" "origin/$1"
+}
+
 sync_prs() {
-  local id num row state decision merge latest seen fb
+  local id num row state decision merge latest head seen fb br
   for id in $(board list --status pr_open --ids); do
     num=$(board get "$id" --field pr)
-    row=$(gh pr view "$num" --json state,reviewDecision,mergeStateStatus,latestReviews -q \
-      '[.state, (.reviewDecision // ""), (.mergeStateStatus // ""), ([.latestReviews[]? | select(.state=="CHANGES_REQUESTED") | .submittedAt] | last // "")] | @tsv' 2>/dev/null) || continue
-    IFS=$'\t' read -r state decision merge latest <<< "$row"
+    # '|' and not @tsv: bash's read merges consecutive tabs, so an empty reviewDecision shifted every later field
+    # (BEHIND landed in $decision and PRs were never refreshed after a merge).
+    row=$(gh pr view "$num" --json state,reviewDecision,mergeStateStatus,latestReviews,headRefOid -q \
+      '[.state, (.reviewDecision // ""), (.mergeStateStatus // ""), ([.latestReviews[]? | select(.state=="CHANGES_REQUESTED") | .submittedAt] | last // ""), (.headRefOid // "")] | join("|")' 2>/dev/null) || continue
+    IFS='|' read -r state decision merge latest head <<< "$row"
     case $state in
       MERGED) board set "$id" merged --by bot --note "PR #$num merged" >/dev/null
               git branch -D "$(board get "$id" --field branch)" >/dev/null 2>&1
@@ -155,21 +187,37 @@ $fb" >/dev/null
       log "$id -> rework (review)"; continue
     fi
     if [[ $GRAPHIFY_REWORK == 1 ]] && graphify_gate "$id" "$num"; then continue; fi
-    if [[ $merge == BEHIND || $merge == DIRTY ]]; then   # main moved: re-rebase and re-gate next tick
-      board set "$id" ready --by bot --note "bot: PR is $merge relative to $BASE_BRANCH; re-gating" >/dev/null
+    br=$(board get "$id" --field branch)
+    if [[ $merge == BEHIND || $merge == DIRTY ]] || behind_main "$br"; then   # main moved: rebase + re-gate
+      board set "$id" ready --by bot --note "bot: PR #$num is behind $BASE_BRANCH (${merge:-not up to date}); rebasing and re-gating" >/dev/null
+      log "$id behind $BASE_BRANCH -> re-gate"; continue
     fi
+    ci_gate "$id" "$num" "$head" && continue
   done
 }
 
+nap() {  # sleep $1 seconds, but wake early when the watcher is disabled
+  local i
+  for (( i = 0; i < $1; i += 5 )); do [[ -f $WATCHER_OFF ]] && return; sleep 5; done
+}
+
 command -v gh >/dev/null || { echo "merge-bot needs the GitHub CLI (gh)"; exit 1; }
+[[ -f $WATCHER_OFF ]] && { log "PR watcher is disabled; enable it in the dashboard or delete $WATCHER_OFF"; exit 0; }
+if [[ -n $(find "$ALIVE" -mmin -1 2>/dev/null) ]]; then
+  log "another merge-bot is running ($(head -n 1 "$ALIVE")); exiting"; exit 0
+fi
+echo "pid=$$ started=$(date -u +%FT%TZ) worktree=$(pwd)" > "$ALIVE"
+( while kill -0 $$ 2>/dev/null; do touch "$ALIVE"; sleep 20; done ) & alive_pid=$!
+trap 'kill "$alive_pid" 2>/dev/null; rm -f "$ALIVE"' EXIT
 log "merge-bot up; board $BOARD_DIR"
 while :; do
   [[ -f $STOP ]] && { log "STOP file present ($(tail -n 1 "$STOP")). Delete $STOP to resume."; exit 0; }
-  if ! git fetch -q --prune origin; then log "fetch failed; retrying"; sleep "$INTERVAL"; continue; fi
+  [[ -f $WATCHER_OFF ]] && { log "PR watcher disabled; exiting"; exit 0; }
+  if ! git fetch -q --prune origin; then log "fetch failed; retrying"; nap "$INTERVAL"; continue; fi
   board reap >/dev/null
   verify_main
   id=$(board list --status ready --ids | head -n 1)
   [[ -n $id ]] && process "$id"
   sync_prs
-  [[ -n $id ]] || sleep "$INTERVAL"
+  [[ -n $id ]] || nap "$INTERVAL"
 done

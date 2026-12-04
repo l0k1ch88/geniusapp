@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="board-token" content="__BOARD_TOKEN__">
 <title>Agent board</title>
 <style>
   :root {
@@ -80,6 +81,24 @@
   dt { color: var(--muted); }
   dd { margin: 0; word-break: break-word; }
   .notes p { white-space: pre-wrap; margin: 4px 0 10px; font-size: 13px; }
+
+  .watcher { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; padding: 8px 20px;
+             border-bottom: 1px solid var(--line); background: var(--panel); }
+  .watcher .what { flex: 1 1 320px; font-size: 12px; }
+  .watcher details { flex-basis: 100%; font-size: 12px; }
+  .watcher pre { margin: 6px 0 0; max-height: 220px; overflow: auto; background: var(--bg); padding: 6px 8px;
+                 border-radius: 4px; font: 12px/1.45 ui-monospace, "Cascadia Mono", Consolas, monospace; }
+  .w-running { --c: var(--finished); } .w-starting, .w-stopping { --c: var(--claimed); }
+  .w-stopped { --c: var(--unclaimed); } .w-alert { color: var(--blocked); }
+  .btn { font: inherit; font-size: 13px; padding: 4px 12px; border-radius: 5px; cursor: pointer;
+         border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+  .btn.primary { background: var(--active); border-color: var(--active); color: #fff; }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .assign { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .assign select { font: inherit; padding: 3px 6px; border-radius: 5px; border: 1px solid var(--line);
+                   background: var(--bg); color: var(--text); }
+  .msg { font-size: 12px; }
+  .msg.err { color: var(--blocked); }
 </style>
 </head>
 <body>
@@ -88,6 +107,7 @@
   <div class="counts" id="counts"></div>
   <span class="muted" id="updated">Loading…</span>
 </header>
+<div id="watcher" class="watcher"></div>
 <div id="error"></div>
 <main id="board"></main>
 <aside id="detail" aria-live="polite"></aside>
@@ -97,6 +117,8 @@
 const BOARD_POLL_MS = 5000, DETAIL_POLL_MS = 3000;
 const STALE_MIN = 10;   // an in-progress task with no activity for this long is called out, not hidden
 const UNKNOWN = "—";
+const TOKEN = document.querySelector('meta[name="board-token"]').content;
+let agents = ["any"], assignChoice = {}, assignMsg = {}, watcherLogOpen = false, watcherBusy = false;
 let groups = [], lastBoard = null, selected = decodeURIComponent(location.hash.slice(1)) || null, detailTimer = null;
 
 // DOM helper: text always goes in through textContent, so task titles and notes can't inject markup.
@@ -109,6 +131,8 @@ function h(tag, attrs, ...kids) {
   for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid instanceof Node ? kid : String(kid));
   return el;
 }
+// replaceChildren() would print null/false as text; drop them like h() does.
+function fill(el, ...kids) { el.replaceChildren(...kids.flat().filter(k => k != null && k !== false)); }
 function ago(iso) {
   if (!iso) return UNKNOWN;
   const s = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
@@ -126,6 +150,13 @@ async function getJSON(url) {
   if (!r.ok) throw new Error(body.error || `HTTP ${r.status}`);
   return body;
 }
+async function postJSON(url, body) {
+  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", "X-Board-Token": TOKEN },
+                               body: JSON.stringify(body) });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+  return data;
+}
 function showError(msg) {
   const el = document.getElementById("error");
   el.textContent = msg ? `${msg}. Showing the last data received.` : "";
@@ -141,13 +172,14 @@ function card(t) {
     h("div", { class: "title" }, t.title || UNKNOWN),
     t.claimed_by
       ? h("div", { class: "who" }, h("span", { class: "dot" + (t.group === "active" ? " live" : "") }), " ", t.claimed_by)
-      : h("div", { class: "who muted" }, t.group === "unclaimed" ? `for ${t.agent_kind}` : "no agent"),
+      : h("div", { class: "who muted" }, t.group === "unclaimed" ? `for ${t.agent_kind === "any" ? "any agent" : t.agent_kind}` : "no agent"),
     t.group === "active" && pct !== null && h("div", { class: "bar", title: `≈${pct}% done` }, h("div", { style: `width:${pct}%` })),
     t.group === "active" && t.last_action && h("div", { class: "now", title: t.last_action.text }, t.last_action.text));
 }
 
 function renderBoard(data) {
-  groups = data.groups; lastBoard = data;
+  groups = data.groups; lastBoard = data; agents = data.agents || agents;
+  if (data.watcher) renderWatcher(data.watcher);
   const byGroup = Object.fromEntries(groups.map(g => [g.id, []]));
   for (const t of data.tasks) (byGroup[t.group] || byGroup.unclaimed).push(t);
   const order = (a, b) => (a.prio - b.prio) || a.id.localeCompare(b.id, undefined, { numeric: true });
@@ -167,6 +199,80 @@ async function pollBoard() {
   try { renderBoard(await getJSON("/api/board")); showError(""); }
   catch (e) { showError(`Board unavailable: ${e.message}`); }
   setTimeout(pollBoard, BOARD_POLL_MS);
+}
+
+// ---------------------------------------------------------------- PR watcher
+const WATCHER_TEXT = {
+  running: "Running", starting: "Starting…", stopping: "Stopping after its current step", stopped: "Off",
+};
+function renderWatcher(w) {
+  const blocked = w.stop || w.problem;
+  let button;
+  if (w.state === "stopping") button = h("button", { class: "btn", disabled: "" }, "Stopping…");
+  else if (w.state === "running" || w.state === "starting")
+    button = h("button", { class: "btn", type: "button", onclick: () => toggleWatcher(false) }, "Disable PR watcher");
+  else button = h("button", { class: "btn primary", type: "button", onclick: () => toggleWatcher(true),
+                              ...(blocked || watcherBusy ? { disabled: "" } : {}) }, "Enable PR watcher");
+  const status = [WATCHER_TEXT[w.state] || w.state];
+  if (w.last_seen && w.state !== "stopped") status.push(`heartbeat ${ago(w.last_seen)}`);
+  if (w.state === "stopped" && w.exit_code != null) status.push(`last run exited with code ${w.exit_code}`);
+  const log = h("details", { ontoggle: e => { watcherLogOpen = e.target.open; } },
+    h("summary", { class: "muted" }, `Watcher log (${w.log_path})`),
+    h("pre", {}, w.log_tail.length ? w.log_tail.join("\n") : "No log yet. Only a watcher started from this page logs here."));
+  if (watcherLogOpen) log.open = true;
+  fill(document.getElementById("watcher"),
+    h("span", { class: `w-${w.state}` }, h("span", { class: "dot" + (w.state === "running" ? " live" : "") })),
+    h("b", {}, "PR watcher"), h("span", {}, status.join(" · ")), button,
+    h("span", { class: "what muted" }, "Watches open PRs: sends failed CI or gate runs back to the agent, marks merges, " +
+      "and rebases + re-gates the other PRs after you merge one. It never merges."),
+    w.stop && h("span", { class: "w-alert", style: "flex-basis:100%" }, `Circuit breaker STOP is set: ${w.stop}. Fix the cause, then delete ${w.stop_path}.`),
+    w.problem && h("span", { class: "w-alert", style: "flex-basis:100%" }, `Cannot start: ${w.problem}.`),
+    log);
+}
+async function toggleWatcher(enable) {
+  if (enable && !confirm("Start the PR watcher (merge-bot)? It rebases, re-gates and force-pushes agent branches, " +
+                         "opens and updates PRs on GitHub, and queues rework. It never merges.")) return;
+  watcherBusy = true;
+  try { renderWatcher(await postJSON("/api/watcher", { enabled: enable })); showError(""); }
+  catch (e) { showError(`PR watcher: ${e.message}`); }
+  finally { watcherBusy = false; }
+}
+
+// ---------------------------------------------------------------- assign
+function assignBlock(t) {
+  if (!t.assignable) {
+    return h("p", { class: "muted" }, `For: ${t.agent_kind === "any" ? "any agent" : t.agent_kind}. ` +
+      `The agent can be changed only while no agent is running the task (now: ${t.status}).`);
+  }
+  const current = assignChoice[t.id] ?? t.agent_kind;
+  const options = agents.includes(t.agent_kind) ? agents : [...agents, t.agent_kind];
+  const select = h("select", { "aria-label": "Agent for this task",
+                               onchange: e => { assignChoice[t.id] = e.target.value; } },
+    options.map(a => {
+      const o = h("option", { value: a }, a === "any" ? "any agent" : (a === "claude" || a === "codex") ? `any ${a} agent` : a);
+      if (a === current) o.selected = true;
+      return o;
+    }));
+  const requeue = t.status !== "todo";
+  const msg = assignMsg[t.id];
+  return h("div", {},
+    h("div", { class: "assign", id: "assign" }, select,
+      h("button", { class: "btn primary", type: "button", onclick: () => assign(t, select.value, requeue) },
+        requeue ? "Assign and requeue" : "Assign")),
+    h("p", { class: "muted" }, requeue
+      ? `The task is ${t.status} and held by ${t.claimed_by || "no one"}. Assigning puts it back in Unclaimed for the ` +
+        "chosen agent; its branch and notes are kept."
+      : `Now: ${t.agent_kind === "any" ? "any agent" : t.agent_kind}. Only the chosen agent (or kind) can claim it.`),
+    msg && h("p", { class: "msg" + (msg.err ? " err" : "") }, msg.text));
+}
+async function assign(t, agent, requeue) {
+  if (requeue && !confirm(`Requeue ${t.id} for ${agent}? It goes back to Unclaimed; ${t.claimed_by || "the current agent"} loses it.`)) return;
+  try {
+    await postJSON(`/api/tasks/${encodeURIComponent(t.id)}/assign`, { agent });
+    assignMsg[t.id] = { text: `Assigned to ${agent}.` };
+    delete assignChoice[t.id];
+  } catch (e) { assignMsg[t.id] = { text: e.message, err: true }; }
+  pollDetail(t.id);
 }
 
 // ---------------------------------------------------------------- detail
@@ -225,13 +331,14 @@ function logBlock(t) {
 
 function renderDetail(t) {
   const field = (label, v) => [h("dt", {}, label), h("dd", {}, v == null || v === "" || (Array.isArray(v) && !v.length) ? UNKNOWN : (Array.isArray(v) ? v.join(", ") : v))];
-  document.getElementById("detail").replaceChildren(
+  fill(document.getElementById("detail"),
     h("div", { class: "head" },
       h("div", {}, h("div", { class: `g-${t.group}` }, h("b", {}, t.id), " ", h("span", { class: "chip" }, t.status), " ",
                      h("span", { class: "muted" }, groupLabel(t.group))),
                h("h2", {}, t.title || UNKNOWN)),
       h("button", { class: "close", type: "button", "aria-label": "Close", onclick: closeDetail }, "×")),
     h("div", { class: `state g-${t.group}` }, stateLine(t)),
+    h("h3", {}, "Agent"), assignBlock(t),
     h("h3", {}, "Progress"), h("div", { class: `g-${t.group}` }, progressBlock(t)),
     h("h3", {}, "Recent actions"), logBlock(t),
     h("h3", {}, "Task"),
@@ -247,7 +354,12 @@ function renderDetail(t) {
 async function pollDetail(id) {
   clearTimeout(detailTimer);
   if (id !== selected) return;
-  try { renderDetail((await getJSON(`/api/tasks/${encodeURIComponent(id)}`)).task); showError(""); }
+  const editing = document.activeElement && document.activeElement.closest("#assign");
+  try {
+    const t = (await getJSON(`/api/tasks/${encodeURIComponent(id)}`)).task;
+    if (!editing) renderDetail(t);   // a re-render would close an open dropdown
+    showError("");
+  }
   catch (e) { showError(`Task ${id}: ${e.message}`); }
   if (id === selected) detailTimer = setTimeout(() => pollDetail(id), DETAIL_POLL_MS);
 }
